@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Swipe view
 // @namespace    swipe-view
-// @version      1.7
+// @version      1.7.1
 // @description  Shows the photos and videos on the page you have open as a clean grid you can swipe through, without the ads.
 // @match        *://*/*
 // @noframes
@@ -16,7 +16,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '1.7';
+  const VERSION = '1.7.1';
   const AUTO_OPEN = false; // the bookmark copy sets this to true
   const MIN = 120;         // smaller pictures are treated as icons
   if (window.__swipeView) { window.__swipeView.open(); return; }
@@ -35,7 +35,12 @@
   };
   const prefs = Object.assign({ big: false, auto: false, loud: false, full: true, spot: null, hidden: [] }, store.get('prefs', {}));
   const savePrefs = () => store.set('prefs', prefs);
+  // Saved, as far as this website may know: only what was saved on it, or on a part of it (someone's blog.site.com is not the same as site.com).
+  // The rest stays in the add-on's storage, is never put on the page, and is written back as it was
   let saved = [];
+  const here = location.hostname.replace(/^www\./, ''), ours = s => { const a = String(s?.site || '').replace(/^www\./, ''); return a === here || a.endsWith('.' + here); };
+  const recall = () => { saved = store.get('saved', saved).filter(ours); };
+  const resave = change => { const all = store.get('saved', saved), rest = all.filter(s => !ours(s)); saved = change(all.filter(ours)).slice(0, 1000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
 
   // ---------- small helpers
   // the same few addresses are taken apart many times for every picture, which is slow, so the parts are kept until the next scan
@@ -286,7 +291,9 @@
   };
   const isNext = u => [...document.querySelectorAll('a[rel~="next"],link[rel~="next"],a#next,a.next')].some(a => a.href === u);
   const beside = (o, el) => { const q = o.getBoundingClientRect(), r = el.getBoundingClientRect(); return q.top >= r.bottom - 9 || q.bottom <= r.top + 9 || q.left >= r.right - 9 || q.right <= r.left + 9; };
-  const postLink = el => {
+  const web = u => /^https?:\/\//i.test(u || '') ? u : '';
+  const postLink = el => web(linkOf(el));
+  const linkOf = el => {
     for (let e = el, i = 0; e && i < 45; e = up(e), i++) {
       if (e.tagName === 'A' && e.href && !isFile(path(e.href)) && /^https?:/.test(e.href) && !isNext(e.href)) return e.href;
       const p = e.getAttribute('permalink'); if (p) return abs(p);
@@ -2906,6 +2913,7 @@ baby gear|stroller|pram|crib`,
   const CSS = `
 :host{all:initial}
 #fab,#wrap,#hud{direction:ltr;letter-spacing:normal;word-spacing:normal;text-transform:none;text-align:start} /* what a site sets on every element would come through */
+.drawn::after{content:attr(data-t)}
 #info p,.tile span{unicode-bidi:plaintext}
 *{box-sizing:border-box;margin:0}
 [hidden]{display:none!important}
@@ -2924,7 +2932,8 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #wrap{box-shadow:0 0 0 4px #000} /* at some scroll positions one line of the page showed at the top */
 #hud{background:none;pointer-events:none}
 #bar{display:flex;align-items:center;padding:calc(6px + env(safe-area-inset-top,0px)) 6px 0 16px}
-#bar h2{flex:1;min-width:0;font:700 20px/1.2 system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ver{flex:1;font:500 12px/1 system-ui,sans-serif;color:#a79fae;padding:4px 0 0 8px}
+#bar h2{flex:0 1 auto;min-width:0;font:700 20px/1.2 system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .icon{width:48px;height:48px;flex:none;border-radius:50%}
 #tabs{display:flex;gap:4px;padding:4px 10px 8px;overflow-x:auto;scrollbar-width:none}
 #find{display:flex;align-items:center;margin:6px 10px 2px;padding-left:14px;border-radius:24px;background:#2b2630}
@@ -3032,6 +3041,8 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   // built without innerHTML, because strict sites refuse it
   const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  // a page can ask the browser's own search (window.find) for words on this screen, and so guess them letter by letter. It doesn't look at words that the style sheet draws
+  const drawn = (tag, text, props = {}) => { const e = h(tag, props); e.classList.add('drawn'); e.dataset.t = text; e.setAttribute('aria-label', text); return e; };
   const icon = (name, cls) => {
     const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path');
     s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); if (cls) s.setAttribute('class', cls); p.setAttribute('d', ICON[name]); s.append(p); return s;
@@ -3061,7 +3072,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     u.ask = h('input', { id: 'ask', type: 'text', placeholder: 'Search tags and captions', enterKeyHint: 'search', autocomplete: 'off', autocapitalize: 'off', spellcheck: false }); u.ask.setAttribute('aria-label', 'Search tags and captions');
     u.find = h('div', { id: 'find', hidden: true }, icon('find'), u.ask, iconButton('close', 'Close search', () => finder(false), { className: 'icon' })); u.chips = h('div', { id: 'chips', hidden: true });
     u.wrap = h('div', { id: 'wrap', hidden: true },
-      h('div', { id: 'bar' }, u.title, iconButton('find', 'Search', () => finder(ui.find.hidden), { className: 'icon' }), iconButton('gear', 'Settings', () => settings(), { className: 'icon' }), iconButton('close', 'Close', () => leave(), { className: 'icon' })),
+      h('div', { id: 'bar' }, u.title, h('small', { id: 'ver', textContent: VERSION }), iconButton('find', 'Search', () => finder(ui.find.hidden), { className: 'icon' }), iconButton('gear', 'Settings', () => settings(), { className: 'icon' }), iconButton('close', 'Close', () => leave(), { className: 'icon' })),
       u.find, u.chips, u.tabs, u.grid, u.reel);
     u.count = h('span');
     u.turn = h('div', { id: 'turn', hidden: true });
@@ -3080,6 +3091,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       u.rail = h('div', { id: 'rail' }, u.like, u.keep, u.share, u.use, u.link), u.turn, u.seek, u.busy, u.paused, u.fast, u.fail, u.toast);
     for (const e of [u.fab, u.wrap, u.hud]) e.setAttribute('popover', 'manual');
     u.wrap.setAttribute('role', 'dialog'); u.wrap.setAttribute('aria-label', 'Swipe view');
+    for (const t of ['click', 'input', 'change', 'pointerdown', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'keydown']) root.addEventListener(t, real, true);
     root.append(u.fab, u.wrap, u.hud);
     // the site must not react to taps meant for this screen
     for (const t of ['click', 'touchstart', 'touchmove', 'touchend', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) holder.addEventListener(t, e => e.stopPropagation(), { passive: true });
@@ -3140,7 +3152,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   } });
   const tile = it => {
     const b = h('button', { className: 'tile', onclick: () => toReel(list.indexOf(it)) });
-    const words = () => h('span', { textContent: it.text || (it.kind === 'embed' ? host(it.src).replace(/^www\./, '') : it.kind === 'video' ? 'Tap to load this video' : it.site) });
+    const words = () => drawn('span', it.text || (it.kind === 'embed' ? host(it.src).replace(/^www\./, '') : it.kind === 'video' ? 'Tap to load this video' : it.site));
     b.it = it;
     b.setAttribute('aria-label', it.text || { photo: 'Photo', gif: 'GIF', video: 'Video' }[sortFor(it)]);
     it.redraw = () => {
@@ -3169,9 +3181,10 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     })); }
     if (at >= 0) ui.count.textContent = `${at + 1} of ${list.length}`;
   };
+  const ONLY = 'Only posts saved on this website show here, so that no website can see the others.';
   const choose = id => {
     filter = id; list = []; poured = 0; dry = 0; lazy.disconnect(); ui.tiles.replaceChildren(); empty(); ui.grid.scrollTop = 0;
-    if (id === 'saved') { for (const s of saved) if (found(s)) add(seen.get(s.key)?.key ? seen.get(s.key) : { ...s }); if (saved.length) asked && !list.length ? note(`Nothing saved matches “${asked.text}”.`) : note(''); else ui.end.replaceChildren(icon('save'), h('h3', { textContent: 'Nothing saved yet' }), h('p', { textContent: 'Tap Save on a post to keep it here.' })); }
+    if (id === 'saved') { for (const s of saved) if (found(s)) add(seen.get(s.key)?.key ? seen.get(s.key) : { ...s }); if (saved.length) asked && !list.length ? note(`Nothing saved here matches “${asked.text}”.`) : note(ONLY); else ui.end.replaceChildren(icon('save'), h('h3', { textContent: 'Nothing saved on this website yet' }), h('p', { textContent: 'Tap Save on a post to keep it here. ' + ONLY })); }
     show();
     if (id !== 'saved') { note(asked && !list.length ? told() : ''); if (nearEnd(ui.grid)) more(); }
   };
@@ -3398,7 +3411,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       if (n.clip) { await calm(); it.sort = ''; it.kind = 'video'; it.poster = it.src || it.low; it.src = n.clip; it.redraw?.(); if (on && list[at] === it) setTimeout(() => turned(it)); return; }
       await n.decode().catch(() => {}); await calm();
       if (m) { it.first ||= small(it); it.low = m.src; } it.src = n.src;
-      if (isSaved(it)) { saved = store.get('saved', saved); const o = saved.find(o => o.key === it.key); if (o) { o.src = it.src; store.set('saved', saved); } }
+      if (isSaved(it)) resave(all => { for (const o of all) if (o.key === it.key) o.src = it.src; return all; });
       const shape = m ? n.naturalWidth / n.naturalHeight / (m.naturalWidth / m.naturalHeight) : 1;
       while (on && list[at] === it && zoom.z > base && Math.abs(shape - 1) > .03) await wait(200); // another shape would jump under the fingers
       if (!on || cards.get(i) !== c || list[i] !== it) return;
@@ -3495,16 +3508,14 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   const share = async () => {
-    const it = list[at], url = it.link || (/^https?:/.test(it.src) ? it.src : location.href);
+    const it = list[at], url = web(it.link) || web(it.src) || location.href;
     try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Sharing is not allowed on this site. Tap Open instead.'); }
   };
   const keep = () => {
     const it = list[at]; if (!it) return;
-    saved = store.get('saved', saved);
-    const had = isSaved(it);
-    if (had) saved = saved.filter(s => s.key !== it.key);
-    else saved = [{ key: it.key, kind: it.kind, src: /^https?:/.test(it.src) ? it.src : '', poster: /^https?:/.test(it.poster) ? it.poster : '', link: it.link || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), at: Date.now() }, ...saved].slice(0, 1000);
-    if (!store.set('saved', saved)) toast('This browser didn’t let me save it');
+    recall();
+    const had = isSaved(it), done = resave(all => had ? all.filter(s => s.key !== it.key) : [{ key: it.key, kind: it.kind, src: /^https?:/.test(it.src) ? it.src : '', poster: /^https?:/.test(it.poster) ? it.poster : '', link: web(it.link) || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), at: Date.now() }, ...all]);
+    if (!done) toast('This browser didn’t let me save it');
     mark(ui.keep, !had, had ? 'Save' : 'Saved'); pop(ui.keep); it.redraw?.();
   };
 
@@ -3525,8 +3536,8 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const dim = o => { for (const e of [ui.info, ui.rail]) { e.style.opacity = o; e.style.visibility = o > 0 ? '' : 'hidden'; } };
   const about = it => {
     ui.info.classList.remove('open');
-    ui.info.replaceChildren(...(it.text ? [h('p', { textContent: it.text })] : []), h('small', { textContent: it.link ? host(it.link).replace(/^www\./, '') : it.site }), ...(it.tags?.length ? [h('small', { className: 'tags', textContent: it.tags.slice(0, 14).map(t => '#' + t.replace(/[\s_]+/g, '')).join(' ') })] : []));
-    ui.link.hidden = !it.link; if (it.link) ui.link.href = it.link;
+    ui.info.replaceChildren(...(it.text ? [drawn('p', it.text)] : []), drawn('small', it.link ? host(it.link).replace(/^www\./, '') : it.site), ...(it.tags?.length ? [drawn('small', it.tags.slice(0, 14).map(t => '#' + t.replace(/[\s_]+/g, '')).join(' '), { className: 'tags' })] : []));
+    ui.link.hidden = !web(it.link); if (web(it.link)) ui.link.href = it.link; else ui.link.removeAttribute('href');
     ui.use.hidden = it.kind !== 'embed'; ui.sound.style.visibility = it.kind === 'video' ? '' : 'hidden';
     mark(ui.keep, isSaved(it), isSaved(it) ? 'Saved' : 'Save');
     ui.count.textContent = `${at + 1} of ${list.length}`; sides(it);
@@ -3616,6 +3627,8 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // some pages catch every touch first and cancel it, so touches on this screen are taken at the window, before the page sees them
   let held = null, downOn = null; // what the finger, or the mouse, came down on
   const under = p => screen0.elementFromPoint(p.clientX, p.clientY) || holder;
+  const made = new WeakSet(), hand = (to, e) => { made.add(e); const ok = to.dispatchEvent(e); made.delete(e); return ok; };
+  const real = e => { if (e.isTrusted || made.has(e)) return; e.stopImmediatePropagation(); e.preventDefault(); };
   const early = e => {
     if (e.target !== holder || !e.isTrusted) return;
     if (e.type === 'touchstart') held = under(e.changedTouches[0]); else if (e.type === 'wheel') held = under(e);
@@ -3623,7 +3636,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     const p = []; for (let n = held; n; n = n.parentElement) p.push(n);
     if (!p.length) return;
     if (at >= 0 && [ui.reel, ui.info, ui.rail].some(b => p.includes(b))) ({ touchstart: touch, touchmove: drag, touchend: lift1, touchcancel: lift1, wheel })[e.type](e);
-    else if (p.some(n => n.id === 'sheet' || n.id === 'hint')) { if (/move|wheel/.test(e.type)) return; p[0].dispatchEvent(new TouchEvent(e.type, { bubbles: true, cancelable: true, touches: [...e.touches], changedTouches: [...e.changedTouches] })); }
+    else if (p.some(n => n.id === 'sheet' || n.id === 'hint')) { if (/move|wheel/.test(e.type)) return; hand(p[0], new TouchEvent(e.type, { bubbles: true, cancelable: true, touches: [...e.touches], changedTouches: [...e.changedTouches] })); }
     e.stopImmediatePropagation();
   };
   // some sites open an advert at the first tap anywhere, even one on this screen. So taps are taken at the window too, and handed only to the button they were meant for
@@ -3634,7 +3647,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (e.type === 'pointerdown') downOn = to; else if (tap) { if (!keys && downOn && button(downOn) !== button(to)) to = holder; downOn = null; }
     if (to === holder) return;
     if (/^mouse|^aux/.test(e.type) || to.closest?.('input,label')) return; // sliders and switches work by themselves
-    const ok = to.dispatchEvent(new (tap ? MouseEvent : PointerEvent)(e.type, { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, pointerId: e.pointerId }));
+    const ok = hand(to, new (tap ? MouseEvent : PointerEvent)(e.type, { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, pointerId: e.pointerId }));
     if (tap || !ok) e.preventDefault();
   };
   for (const t of ['click', 'auxclick', 'pointerdown', 'pointerup', 'mousedown', 'mouseup']) addEventListener(t, inward, true);
@@ -3714,7 +3727,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (was.mode === 'zoom' && zoom.z > base && zoom.z < base * 1.1) zoomTo(base, 0, 0, 0, 0, true);
     if (was.mode === 'fast') e.preventDefault();
     if (was.mode || cut) return;
-    if (was.key) { e.preventDefault(); held.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return; }
+    if (was.key) { e.preventDefault(); hand(held, new MouseEvent('click', { bubbles: true, cancelable: true })); return; }
     // a tap: wait a moment, in case it is the first half of a double tap
     e.preventDefault();
     tapped(was.sx, was.sy, held);
@@ -3865,7 +3878,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (on) return;
     if (page !== location.href || !items.length) { page = location.href; items = []; seen = new Map(); known = new WeakMap(); owner = new WeakMap(); boxes = new WeakMap(); empties = new WeakSet(); stands = new Set(); turns = new Set(); skipped = 0; gathered = 0; }
     asked = null; ui.find.hidden = ui.chips.hidden = true; ui.ask.value = '';
-    saved = store.get('saved', saved);
+    recall();
     on = true; seenLast = null; home = scrollY; back(ui.fab); front(ui.wrap); ease(ui.wrap, [{ opacity: 0, transform: 'translateY(16px)' }, { opacity: 1, transform: 'none' }], 200);
     // Firefox's back button skips a step of the page that nobody has touched (after Next page), so then our own step waits for the first touch
     if (navigator.userActivation?.hasBeenActive !== false) guard();
@@ -3896,7 +3909,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     else if (step && reel && !ui.seek.matches(':focus')) { if (strip(step)) coast(-step * 2.4); else if (!e.repeat || !moving) go(step); }
     else if (reel && e.key === 'l') like();
     else if (reel && e.key === 's') keep();
-    else if (reel && e.key === 'm') ui.sound.click();
+    else if (reel && e.key === 'm') hand(ui.sound, new MouseEvent('click', { bubbles: true, cancelable: true }));
     else { e.stopPropagation(); return; }
     e.preventDefault(); e.stopImmediatePropagation();
   }, true);
