@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Swipe view
 // @namespace    swipe-view
-// @version      1.7.1
+// @version      1.8
 // @description  Shows the photos and videos on the page you have open as a clean grid you can swipe through, without the ads.
 // @match        *://*/*
 // @noframes
@@ -9,6 +9,19 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
+// @grant        GM_xmlhttpRequest
+// @connect      imgbox.com
+// @connect      postimg.cc
+// @connect      postimages.org
+// @connect      turboimagehost.com
+// @connect      vipr.im
+// @connect      imgspice.com
+// @connect      ibb.co
+// @connect      imgpv.com
+// @connect      picstate.com
+// @connect      pixhost.cc
+// @connect      pixhost.to
+// @connect      imagebam.com
 // @sandbox      JavaScript
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/JokahInDahDeck/swipe-view/main/swipe-view.user.js
@@ -16,17 +29,17 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '1.7.1';
+  const VERSION = '1.8';
   const AUTO_OPEN = false; // the bookmark copy sets this to true
   const MIN = 120;         // smaller pictures are treated as icons
   if (window.__swipeView) { window.__swipeView.open(); return; }
 
   // ---------- what is remembered (across sites in an add-on, on one site as a bookmark)
   const store = {
-    get(k, other) {
+    get(k, other, strict) { // strict: an empty store gives [], one that can't be read gives null
       try {
         const v = typeof GM_getValue === 'function' ? GM_getValue(k) : localStorage.getItem('swipe-view-' + k);
-        return v ? JSON.parse(v) : other;
+        return v ? JSON.parse(v) : strict ? [] : other;
       } catch { return other; }
     },
     set(k, v) {
@@ -34,13 +47,16 @@
     },
   };
   const prefs = Object.assign({ big: false, auto: false, loud: false, full: true, spot: null, hidden: [] }, store.get('prefs', {}));
-  const savePrefs = () => store.set('prefs', prefs);
+  const MENU = typeof GM_registerMenuCommand === 'function';
+  // the adult words setting is only changed by its own switch: another tab that was open before can't bring an old value back
+  const savePrefs = own => { if (!own) prefs.adult = !!store.get('prefs', {}).adult; return store.set('prefs', prefs); };
+  const adultWords = v => { prefs.adult = v; savePrefs(true); if (!ui) return; if (asked) { const t = asked.text; asked = null; search(t); } ui.chips.dataset.now = ''; if (!ui.find.hidden) chips(); };
   // Saved, as far as this website may know: only what was saved on it, or on a part of it (someone's blog.site.com is not the same as site.com).
   // The rest stays in the add-on's storage, is never put on the page, and is written back as it was
   let saved = [];
   const here = location.hostname.replace(/^www\./, ''), ours = s => { const a = String(s?.site || '').replace(/^www\./, ''); return a === here || a.endsWith('.' + here); };
   const recall = () => { saved = store.get('saved', saved).filter(ours); };
-  const resave = change => { const all = store.get('saved', saved), rest = all.filter(s => !ours(s)); saved = change(all.filter(ours)).slice(0, 1000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
+  const resave = change => { const all = store.get('saved', null, true); if (!all) return false; const rest = all.filter(s => !ours(s)); saved = change(all.filter(ours)).slice(0, 1000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
 
   // ---------- small helpers
   // the same few addresses are taken apart many times for every picture, which is slow, so the parts are kept until the next scan
@@ -291,10 +307,20 @@
   };
   const isNext = u => [...document.querySelectorAll('a[rel~="next"],link[rel~="next"],a#next,a.next')].some(a => a.href === u);
   const beside = (o, el) => { const q = o.getBoundingClientRect(), r = el.getBoundingClientRect(); return q.top >= r.bottom - 9 || q.bottom <= r.top + 9 || q.left >= r.right - 9 || q.right <= r.left + 9; };
-  const web = u => /^https?:\/\//i.test(u || '') ? u : '';
+  const web = u => /^https?:\/\//i.test(u || '') && u.length < 4000 ? u : ''; // no endless addresses: they are stored
   const postLink = el => web(linkOf(el));
+  // some sites keep a post's address in an attribute or in what a tap does, not in a link
+  const GOES = ['data-href', 'data-url', 'data-link', 'data-permalink', 'data-post-url', 'data-page-url', 'data-target-url', 'data-location'], TAPS = /(?:location(?:\.href)?\s*=|location\.(?:assign|replace)\(|window\.open\()\s*['"]([^'"\s]+)['"]/;
+  const goesTo = e => {
+    for (const v of [...GOES.map(n => e.getAttribute(n)), TAPS.exec(e.getAttribute('onclick') || '')?.[1]]) {
+      if (!v || v.length > 600 || !/^(https?:\/\/|\/(?!\/))/i.test(v)) continue;
+      const u = abs(v); try { const x = new URL(u); if (family(u) === family(location.href) && x.pathname.length > 2 && !isFile(x.pathname) && !acts(x) && !isNext(u) && u.split('#')[0] !== location.href.split('#')[0]) return u; } catch {}
+    }
+    return '';
+  };
   const linkOf = el => {
     for (let e = el, i = 0; e && i < 45; e = up(e), i++) {
+      if (i < 9 && e !== document.body && e !== document.documentElement) { const u = goesTo(e); if (u) return u; }
       if (e.tagName === 'A' && e.href && !isFile(path(e.href)) && /^https?:/.test(e.href) && !isNext(e.href)) return e.href;
       const p = e.getAttribute('permalink'); if (p) return abs(p);
       // a forum post that links to its own place on the page
@@ -627,6 +653,7 @@
   };
   const PLAIN = /^(images?|photos?|pictures?|img|pic|thumb(nail)?s?|small|medium|large|big|full|original|orig|default|index|main|cover|preview|file|latest|max|\d{1,3}|\d+x\d*)$/;
   // the part of an address that names the picture, without what only says its size
+  const siteOf = u => { try { return new URL(u, location.href).hostname.split('.').slice(-2)[0].toLowerCase(); } catch { return ''; } };
   const nameIn = u => {
     try { const q = new URL(u, location.href).searchParams; for (const k of ['url', 'src', 'image']) if (IMG.test((q.get(k) || '').split('?')[0])) u = q.get(k); } catch {}
     const bits = path(u).split('/').filter(Boolean), file = bits.findLastIndex(b => IMG.test(b));
@@ -634,6 +661,7 @@
     for (let k = 0; k < 2 && bits.length; k++) {
       let n = bits.pop().toLowerCase().replace(IMG, ''), was;
       do { was = n; n = n.replace(/[-_.](\d{2,4}x\d{0,4}|\d{2,4}(px|w|h)|thumb(nail)?s?|small|medium|large|big|preview|square|scaled|orig(inal)?|full(size)?|cropped|tn|sm|md|lg|hd|[smltbqo])$/, '').replace(/^(thumb(nail)?s?|small|medium|large|big|preview|full|tn|mini|\d{2,4}(px|full)|\d{2,4}x\d{0,4})[-_.]/, ''); } while (n !== was);
+      const s = siteOf(u); if (s.length > 3 && n.startsWith(s) && /^[-_]\w{4}/.test(n.slice(s.length))) n = n.slice(s.length + 1); // "wallhaven-ab12cd" is "ab12cd"
       if (n.length > 3 && !PLAIN.test(n)) return n;
     }
     return '';
@@ -651,6 +679,8 @@
     if (IMG.test(x.pathname)) { const q = x.search.slice(1).split('&').filter(k => !/^(w|h|width|height|maxwidth|size|resize|fit|crop|quality|q|dpr)=/i.test(k)).join('&'), y = x.origin + x.pathname + (q && '?' + q); if (y !== x.href) out.push(y); }
     return out.slice(0, 2);
   };
+  const AGE = /age[-_ ]?(gate|verif|check|confirm|disclaimer)|(must be|are you|i am|i'm|over|under) (over |at least |under )?(18|21)/i;
+  const asksAge = doc => [...doc.querySelectorAll('dialog,[role="dialog"],form,[id*="age" i],[class*="age-" i],[class*="gate" i],[class*="modal" i],[class*="overlay" i],[class*="popup" i]')].some(e => AGE.test(e.id + ' ' + e.className + ' ' + e.textContent.slice(0, 600)));
   // every picture that a page names, and the ones it calls its own
   const picturesIn = (text, base) => {
     const doc = new DOMParser().parseFromString(text, 'text/html'), all = new Map(), main = [], on = new Map(), films = [], can = document.createElement('video');
@@ -666,16 +696,18 @@
     for (const m of doc.querySelectorAll('link[rel="image_src"]')) add(m.getAttribute('href') || '', 0, main);
     for (const m of doc.querySelectorAll('[itemprop="image"],#image,#img,#photo,main figure img')) { const v = kept(m, FULL) || m.getAttribute('src') || m.getAttribute('href'); if (v) add(v, 0, main); }
     for (const v of doc.querySelectorAll('video')) {
-      const s = [...v.querySelectorAll('source')].filter(s => !s.type || can.canPlayType(s.type)).map(s => s.getAttribute('src')), u = [v.getAttribute('src'), ...s].find(u => u && !/^(blob|data):|\.(m3u8|mpd)([?#]|$)/i.test(u));
-      if (u) try { films.push(new URL(u, base).href); } catch {}
+      const s = [...v.querySelectorAll('source')].filter(s => !s.type || can.canPlayType(s.type)).map(s => s.getAttribute('src')), us = [v.getAttribute('src'), ...s].filter(u => u && !/^(blob|data):|\.(m3u8|mpd)([?#]|$)/i.test(u));
+      for (const u of us) try { films.push(new URL(u, base).href); } catch {}
     }
     // pages that are put together by scripts carry the addresses in their data
-    for (const [u] of text.matchAll(/https?:(?:\\?\/|\\u002f){2}(?:[^\s"'`<>()\\]|\\\/|\\u002f)+?\.(?:jpe?g|png|webp|avif)(?![\w.%-])(?:\?(?:[^\s"'`<>()\\]|\\u0026)*)?/gi)) add(u.replace(/\\u002f/gi, '/').replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/&amp;/g, '&'));
+    for (const [u] of text.matchAll(/https?:(?:\\?\/|\\u002f){2}(?:[^\s"'`<>()\\]|\\\/|\\u002f)+?\.(?:jpe?g|png|webp|avif|gif)(?![\w.%-])(?:\?(?:[^\s"'`<>()\\]|\\u0026)*)?/gi)) add(u.replace(/\\u002f/gi, '/').replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/&amp;/g, '&'));
+    if (films.length && asksAge(doc)) films.length = 0;
     return { all, main, on, set: setIn(doc, base), films: [...new Set(films)].filter(u => /^https?:/.test(u) && !AD_HOST.test(host(u))) };
   };
+  const arriving = new WeakSet(); // its first part is here
   const load = (u, stop) => new Promise(done => {
-    const m = document.createElement('img'), end = ok => { stop.removeEventListener('abort', off); m.onload = m.onerror = null; done(ok); }, off = () => { m.src = ''; end(null); };
-    m.onload = () => end(m); m.onerror = () => end(null); m.decoding = 'async'; m.draggable = false; stop.addEventListener('abort', off); m.src = u;
+    const m = document.createElement('img'), peek = setInterval(() => { if (m.naturalWidth) { arriving.add(stop); clearInterval(peek); } }, 400), end = ok => { clearInterval(peek); stop.removeEventListener('abort', off); m.onload = m.onerror = null; done(ok); }, off = () => { m.src = ''; end(null); };
+    m.onload = () => end(m); m.onerror = () => end(null); m.decoding = 'async'; m.draggable = false; if (mainOf(host(u))) m.referrerPolicy = 'no-referrer'; stop.addEventListener('abort', off); m.src = u;
   });
   // Three more places to find it, for thumbnails without a page of their own:
   // 1. the addresses that the page keeps at the thumbnail, for its own click
@@ -716,7 +748,7 @@
   const shape = u => cutUp(u).map((x, i) => i % 2 ? x : '').join('_');
   const small = it => it.first || it.low || it.src;
   const ruleFrom = (t, b, it) => {
-    if (!/^https?:/.test(t) || !/^https?:/.test(b) || t === b || /[?&](expires?|end|sig\w*|x-amz-\w+|secure|token|hash|md5|hmac|key-pair-id|policy|st|e|t)=[\w%-]{6,}/i.test(b)) return null;
+    if (!/^https?:/.test(t) || !/^https?:/.test(b) || t === b || t.length + b.length > 4000 || /[?&](expires?|end|sig\w*|x-amz-\w+|secure|token|hash|md5|hmac|key-pair-id|policy|st|e|t)=[\w%-]{6,}/i.test(b)) return null;
     const a = cutUp(t), others = items.filter(o => o !== it && o.kind === 'photo' && shape(small(o)) === shape(t)).slice(0, 30).map(o => cutUp(small(o)));
     const varies = a.map((x, i) => others.some(o => o[i] !== x)), parts = cutUp(b), turn = {}; let own = 0, unsure = false;
     const make = parts.map((x, i) => {
@@ -757,6 +789,7 @@
     [/^(https?:\/\/img-9gag-fun\.9cache\.com\/photo\/\w+)_\d+s\w*\.\w+$/, m => m[1] + '_700b.jpg'],
     [/^(https?:\/\/cdni\.pornpics\.\w+)\/\d{3}\/(.+)$/, m => `${m[1]}/1280/${m[2]}`],
   ];
+  KNOWN.push([/^(https?:\/\/)th(\.wallhaven\.cc(?::\d+)?)\/\w+\/(\w\w)\/(\w+)\.jpg$/, (m, it) => { const u = `${m[1]}w${m[2]}/full/${m[3]}/wallhaven-${m[4]}`, png = it.el?.closest?.('figure')?.querySelector('.png'); return [u + (png ? '.png' : '.jpg'), u + (png ? '.jpg' : '.png')]; }]); // the small copy is always a .jpg; the page marks the ones that are a .png
   let misses = 0, wrong = 0; // pages read and addresses guessed in a row for nothing: then this site's posts are left alone
   const pages = new Map(); // the last few pages read; an album's pictures all lead to one
   const readPage = async (at, stop) => {
@@ -784,7 +817,7 @@
       if (m.closest('header,nav,footer,aside,[class*="related" i],[class*="recommend" i],[class*="comment" i]') || +m.getAttribute('width') && +m.getAttribute('width') < 60) continue;
       const src = full(kept(m, FULL) || kept(m, LATER) || m.getAttribute('src') || ''), a = m.closest('a[href]'), to = a ? full(a.getAttribute('href')) : '';
       if (!/^https?:/.test(src) || /\.svg$/i.test(path(src)) || AD_HOST.test(host(src)) || JUNK.test(m.className + ' ' + path(src)) || LOGO.test(path(src)) || STAND.test(path(src))) continue;
-      const file = to && isFile(path(to)) && IMG.test(path(to)); if (to && !file && (family(to) !== family(base) || PEOPLE.test(path(to).split('/')[1]) || shapeOf(to) === own)) continue;
+      const file = to && isFile(path(to)) && IMG.test(path(to)); if (to && !file && (family(to) !== family(base) && !mainOf(host(to)) || PEOPLE.test(path(to).split('/')[1]) || shapeOf(to) === own)) continue;
       if (!to && TINY.test(path(src))) continue;
       const k = file ? 'file' : to ? 'page ' + shapeOf(to) : 'plain ' + (m.parentElement?.className || '') + '|' + m.className, g = groups.get(k) || new Map(); groups.set(k, g);
       const key = file ? to : to || src; if (!g.has(key)) g.set(key, file ? { src: to, low: src, link: base } : { src, low: '', link: to || base });
@@ -808,21 +841,27 @@
     it.noSet = !it.set; return it.set;
   };
   // m: the picture as it shows now, if it shows at all
+  const GIF = /\.gif$/i;
+  // the biggest copy that still fits a phone: at least 720 lines if there is one
+  const linesIn = u => +(/(?:^|[^\d])(\d{3,4})p(?=\D|$)/i.exec(path(u))?.[1] || /\d{3,4}x(\d{3,4})(?=\D|$)/.exec(path(u))?.[1] || /[_-](240|360|480|540|720|1080|1440|2160)(?=\.\w+$)/.exec(path(u))?.[1] || 0);
+  const bestClip = all => [...all].sort((a, b) => { const x = linesIn(a), y = linesIn(b); return (x < 720 ? 1e5 - x : x) - (y < 720 ? 1e5 - y : y); })[0] || '';
+  const clipName = u => nameIn(u.replace(/([-_.]\d{3,4}p?)?\.\w+(?=$|[?#])/i, '.jpg'));
   const fuller = async (it, m, stop) => {
+    const moving = GIF.test(path(m?.src)) || sortFor(it) === 'gif' && GIF.test(path(it.low || it.src));
     const w = m?.naturalWidth || 0, t = m?.naturalHeight || 0, tried = new Set([it.src, it.low, m?.src].filter(Boolean)), like = (a, b) => Math.abs(a / b - 1) < .06;
     // tiles that all have one shape are cut from their pictures
     const cut = !w || like(w, t) || items.filter(o => o !== it && o.el?.naturalWidth && like(o.el.naturalWidth / o.el.naturalHeight, w / t)).length > 2;
     const better = async (u, sure) => {
-      if (tried.has(u) || tried.size > 9) return null; tried.add(u);
+      if (tried.has(u) || tried.size > 9 || moving && !GIF.test(path(u))) return null; tried.add(u); // a still picture never takes the place of one that moves
       const n = await load(u, stop); if (!n) return null;
       const a = n.naturalWidth, b = n.naturalHeight;
-      if (a * b < Math.max(w * t * 1.5, 9e4)) return null;
+      if (a * b < Math.max(w * t * 1.5, GIF.test(path(u)) ? 15e3 : 9e4)) return null;
       if (!w || like(a / b, w / t) || sure) return n;
       return cut && !like(a / b, 1.905) ? n : null; // that shape is a cut for links in chats
     };
     const seenAs = small(it), moves = !it.of && saysVideo(it.el);
     if (!moves) {
-    for (const [at, to] of KNOWN) { const m = at.exec(seenAs), u = m && to(m); if (u) { const n = await better(u, true); if (n || stop.aborted) return n; } }
+    for (const [at, to] of KNOWN) { const m = at.exec(seenAs); for (const u of m ? [to(m, it)].flat().filter(Boolean) : []) { const n = await better(u, true); if (n || stop.aborted) return n; } }
     if (!rulesHere().length) learnOpened();
     for (const rule of rulesHere()) {
       if (rule.bad > 2 && rule.bad > rule.good) continue;
@@ -837,7 +876,7 @@
     if (wrong < 4 && !moves) for (const u of guesses(it.src)) { const n = await better(u, true); if (stop.aborted) return null; if (n) { wrong = 0; return n; } wrong++; }
     const name = nameIn(it.src) || nameIn(it.low);
     // the smallest one of at least 1600 dots, else the biggest
-    const same = (all, n) => n ? [...all].filter(([u, s]) => s > w * 1.2 && nameIn(u) === n).sort((x, y) => (x[1] < 1600 ? 1e5 - x[1] : x[1]) - (y[1] < 1600 ? 1e5 - y[1] : y[1])).map(x => x[0]).slice(0, 3) : [];
+    const same = (all, n) => n ? [...all].filter(([u, s]) => s > w * 1.2 && nameIn(u) === n).sort((x, y) => GIF.test(path(y[0])) - GIF.test(path(x[0])) || (x[1] < 1600 ? 1e5 - x[1] : x[1]) - (y[1] < 1600 ? 1e5 - y[1] : y[1])).map(x => x[0]).slice(0, 3) : [];
     if (!moves) for (const p of pages.values()) for (const u of same(p.all, name).slice(0, 1)) { const n = await better(u, true); if (n || stop.aborted) return n; }
     if (misses > 3) return null;
     const at = pageOf(it), ask = u => readPage(u, stop), found = at && await ask(at); if (!found) return null;
@@ -846,7 +885,7 @@
     const { all, main } = found;
     const films = found.films, alone = !items.some(o => o !== it && o.link === it.link);
     const file = [it.src, it.low, it.first].map(u => found.on.get(u)).find(u => u && IMG.test(path(u)) && isFile(path(u))); if (file && !films.length) { const n = await better(file, true); if (n || stop.aborted) return n; }
-    const clip = films.find(u => name && nameIn(u.replace(/\.\w+(?=$|[?#])/, '.jpg')) === name) || (alone && films.length === 1 && ![...all.keys()].some(u => !TINY.test(path(u)) && name && nameIn(u) === name) ? films[0] : '');
+    const clip = bestClip(films.filter(u => name && clipName(u) === name)) || !moving && (alone && films.length && new Set(films.map(clipName)).size === 1 && ![...all.keys()].some(u => !TINY.test(path(u)) && name && nameIn(u) === name) ? bestClip(films) : '');
     if (clip) return { clip };
     for (const u of same(all, name)) {
       const n = await better(u, true); if (stop.aborted) return null; if (!n) continue;
@@ -2804,8 +2843,32 @@ baby gear|stroller|pram|crib`,
     if (it.adult) { f.barred = barred(f.raw + '\n' + pageWords()); if (!f.barred) { f.adult = new Set(); for (const l of [...lines, ...tags.map(keyed)]) inside(L.adult, l, f.adult); } }
     return it.facts = f;
   };
+  // words that say something: no numbers, sizes or camera names
+  const DULL = /^(img|image|images|photo|photos|picture|pictures|pic|pics|dsc|dscn|dscf|jpg|jpeg|png|gif|webp|thumb|view|full|size|next|gallery|album|untitled|file|copy)$/;
+  const wordy = t => new Set(keyed(t).split(' ').filter(w => /^[a-z]{3,}$/.test(w) && !DULL.test(w))).size;
+  const bareOf = it => !it.tags.length && wordy((it.text || '') + ' ' + (it.body || '')) < 3;
+  let says0 = ['', '']; // what the page says about itself, outside its menus
+  const pageSays = () => {
+    if (says0[0] === location.href) return says0[1];
+    const site = siteOf(location.href), out = [], add = t => { t = (t || '').replace(/\s+/g, ' ').trim(); if (t && t.length < 1500) out.push(t); };
+    for (const t of document.title.split(/\s+[|–—·»:-]+\s+/)) if (!keyed(t).replace(/ /g, '').includes(site)) add(t);
+    const mine = e => !e.closest('nav,header nav,footer,aside,form,button,select') && e.getClientRects().length && e.querySelectorAll('a').length < 26 && !e.querySelector('img[width],video');
+    for (const e of [...document.querySelectorAll('h1')].slice(0, 2)) if (mine(e)) add(e.textContent);
+    for (const e of [...document.querySelectorAll('[id*="desc" i],[id*="cats" i],[id*="categor" i],[id*="tags" i],[class*="description" i],[class*="categor" i],[class*="tags" i],[class*="breadcrumb" i]')].slice(0, 40)) if (out.length < 12 && mine(e) && !items.some(i => i.el && e.contains(i.el))) add([...e.querySelectorAll('a')].map(a => a.textContent).join(' , ') || e.textContent);
+    says0 = [location.href, out.join(' \n ')]; return says0[1];
+  };
+  // only on a page that is one gallery: nearly all its pictures come without words. Not on a home page, a feed or a mixed list
+  let whole0 = ['', null];
+  const gallery = () => {
+    const some = items.slice(0, 60).filter(i => i.y !== undefined), key = location.href + ' ' + some.length; if (whole0[0] === key) return whole0[1];
+    for (const i of some) if (!i.tags) gather(i);
+    const t = pageSays(); let g = null;
+    if (some.length > 2 && location.pathname + location.search !== '/' && t && some.filter(bareOf).length > some.length * .8 && !barred(t + '\n' + pageWords())) g = facts({ text: '', body: t, tags: [], adult: some.some(i => i.adult), own: 1 });
+    whole0 = [key, g]; return g;
+  };
+  const wordless = () => { const some = items.slice(0, 60).filter(i => i.y !== undefined); return some.length > 2 && some.filter(i => i.tags && bareOf(i)).length > some.length * .7; };
   let named2 = ['', ''];
-  const pageWords = () => { if (named2[0] !== location.href) { let p = location.pathname; try { p = decodeURIComponent(p); } catch {} named2 = [location.href, document.title + ' ' + p]; } return named2[1]; };
+  const pageWords = () => { if (named2[0] !== location.href) { let p = location.pathname; try { p = decodeURIComponent(p); } catch {} named2 = [location.href, document.title + ' ' + p + '\n' + pageSays()]; } return named2[1]; };
   // one letter wrong, missing or too many
   const near1 = (a, b) => {
     if (Math.abs(a.length - b.length) > 1 || a === b) return a === b;
@@ -2844,7 +2907,10 @@ baby gear|stroller|pram|crib`,
     for (let i = 0; i + n <= w.length; i++) if (near1(k, n > 1 ? w.slice(i, i + n).join(' ') : w[i])) return true;
     return false;
   };
-  const answers = (it, q) => { const f = facts(it); return !(it.adult && f.barred) && (q.parts.every(p => holds(f, p, q.loose)) || q.loose && q.whole.length && q.whole.every(k => nearly(f, k))) && !q.not.some(p => holds(f, p, false)); };
+  const answers = (it, q) => {
+    const f = facts(it), g = it.y !== undefined && bareOf(it) && gallery(), has = (p, loose) => holds(f, p, loose) || !!g && (p.aid === undefined || !!it.adult) && holds(g, p, loose);
+    return !(it.adult && f.barred) && (q.parts.every(p => has(p, q.loose)) || q.loose && q.whole.length && q.whole.every(k => nearly(f, k) || !!g && nearly(g, k))) && !q.not.some(p => has(p, false));
+  };
   // ---- the words around a post, read once while the site still shows it
   const TAGGED = 'a[rel~="tag"],a[href*="/tag/" i],a[href*="/tags/" i],a[href*="/hashtag/" i],a[href*="tags=" i],[class*="tag" i] a,[class*="tag" i] button,[class*="tag" i] li,a[class*="tag" i],span[class~="tag" i],button[class~="tag" i]';
   const MARKED = /^\W*(nsfw|18\s?\+|\+18|r-?18g?|explicit|adults?( only| content)?|mature( content)?)\W*$/i;
@@ -2881,6 +2947,57 @@ baby gear|stroller|pram|crib`,
     if (gathering) return; gathering = true;
     while (gathered < items.length) { await calm(); const end = performance.now() + 6; while (gathered < items.length && performance.now() < end) { const it = items[gathered++]; if (!it.tags) gather(it); } await wait(16); }
     gathering = false; if (ui && !ui.find.hidden) chips();
+  };
+
+  // ---------- previews that lead to a picture host
+  // Only Tampermonkey may read another site, and only the hosts that the top of this script names.
+  const LISTED = 'imgbox.com postimg.cc postimages.org turboimagehost.com vipr.im imgspice.com ibb.co imgpv.com picstate.com pixhost.cc pixhost.to imagebam.com'.split(' ');
+  const PRACTICE = false; // practice pages only: http and ports are fine
+  const mainOf = h => LISTED.find(x => h === x || h.endsWith('.' + x)) || '';
+  const closedTo = new Map(), readBy = new Map(); // hosts that said no, or had nothing three times, and what the pages already read had
+  const PASS = /imgContinue|id="continue"|continue to (your |the )?image|(please )?wait \d+ seconds/i;
+  // an address on the open internet: https, a real name, no number, nothing on the home network
+  const safeAddr = u => { try { const x = new URL(u), n = x.hostname; return (PRACTICE || x.protocol === 'https:' && !x.port) && !x.username && !x.password && /\.[a-z][a-z0-9-]*\.?$/i.test(n) && !/(^|\.)(localhost|local|localdomain|internal|intranet|lan|home|corp|arpa)\.?$/i.test(n); } catch { return false; } };
+  const spelt = s => { try { return decodeURIComponent(s); } catch { return s; } };
+  // the words check: the page's title, the picture's label and the file names. Without the list nothing is shown
+  const wordsOk = (...t) => !barred(t.filter(Boolean).map(spelt).join('\n'));
+  const hosted = it => {
+    if (!prefs.full || typeof GM_xmlhttpRequest !== 'function' || it?.kind !== 'photo' || !it.link) return null;
+    let to; try { to = new URL(it.link); if (!PRACTICE && to.protocol === 'http:') to.protocol = 'https:'; } catch { return null; }
+    const name = mainOf(to.hostname);
+    if (!name || mainOf(location.hostname) === name || !safeAddr(to.href) || to.pathname.length < 4 || acts(to) || !it.of && it.el?.closest?.('a')?.href !== it.link) return null;
+    return { name, url: to.href };
+  };
+  // at most this many bytes, and no cookies: the host doesn't learn who is asking
+  const fetchFar = (url, stop, cap) => new Promise(done => {
+    const q = GM_xmlhttpRequest({ method: 'GET', url, anonymous: true, timeout: 20000, onprogress: e => { if (e.loaded > cap || e.total > cap) { try { q?.abort?.(); } catch {} done(null); } }, onload: done, onerror: () => done(null), ontimeout: () => done(null), onabort: () => done(null) });
+    stop.addEventListener('abort', () => { try { q?.abort?.(); } catch {} done(null); }, { once: true });
+  });
+  // the main picture's address in a host's page. The page is only read as text: none of its scripts, adverts or pop-ups run
+  const mainIn = (text, url, it) => {
+    const doc = new DOMParser().parseFromString(text, 'text/html'), at = (q, n) => doc.querySelector(q)?.getAttribute(n);
+    let u = at('#download[href]', 'href') || at('#imgpreview,#img-preview,#image_container img,img.image-content', 'src') || at('meta[property="og:image"]', 'content') || /"contentUrl"\s*:\s*"(https?:[^"]+)"/.exec(text)?.[1].replace(/\\\//g, '/');
+    if (!u) { const { all } = picturesIn(text, url), n = nameIn(it.low || it.src); u = n && [...all.keys()].find(x => nameIn(x) === n && !TINY.test(path(x))); }
+    if (!u) u = [...doc.querySelectorAll('img[src^="http"]')].map(m => m.getAttribute('src')).find(x => mainOf(host(x)) && mainOf(host(x)) === mainOf(host(url)) && !LOGO.test(path(x)) && !TINY.test(path(x)));
+    try { u = u ? new URL(u, url).href : ''; if (!PRACTICE) u = u.replace(/^http:/, 'https:'); } catch { return ''; }
+    const label = [...doc.querySelectorAll('img')].filter(m => m.getAttribute('src') && u.endsWith(m.getAttribute('src').replace(/^https?:/, ''))).map(m => m.alt + ' ' + m.title);
+    return u && safeAddr(u) && !/\.svg$/i.test(path(u)) && !AD_HOST.test(host(u)) && wordsOk(doc.title, at('meta[property="og:title"]', 'content'), ...label, path(url), path(u)) ? u : '';
+  };
+  const fromHost = async (it, to, stop) => {
+    const miss = n => { closedTo.set(to.name, (closedTo.get(to.name) || 0) + n); return null; };
+    if (closedTo.get(to.name) > 2) return null;
+    let u = readBy.get(to.url);
+    if (u === undefined) {
+      const a = await fetchFar(to.url, stop, 4e6); if (stop.aborted) return null;
+      if (!a) return miss(1);
+      if (/^(401|403|429|503)$/.test(a.status)) return miss(9); // the host doesn't want this
+      const now = a.finalUrl || to.url;
+      u = a.status === 200 && safeAddr(now) && mainOf(host(now)) && !PASS.test(a.responseText) ? mainIn(a.responseText, now, it) : '';
+      readBy.set(to.url, u); if (readBy.size > 200) readBy.delete(readBy.keys().next().value);
+    }
+    const n = u && await load(u, stop); if (stop.aborted) return null;
+    if (!n) return miss(1); // also when the host doesn't let its pictures be shown elsewhere
+    closedTo.set(to.name, 0); return n;
   };
 
   // ---------- the site's own like button for a post
@@ -2950,7 +3067,10 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #tabs button{flex:none;min-height:44px;gap:5px;padding:0 12px;border-radius:22px;color:#d9d2de}
 #tabs i{font:500 13px/1 system-ui,sans-serif;opacity:.65}
 #tabs button[aria-pressed=true]{background:#fff;color:#141116}
-#grid{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+#grid{flex:1;min-height:0;position:relative;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+#grid::after{content:'';position:absolute;top:0;left:0;width:1px;height:calc(100% + 1px);pointer-events:none}
+#bar,#find,#shade{touch-action:none}
+#tabs,#chips{touch-action:pan-x}
 #tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(108px,15%),1fr));gap:2px}
 #tiles.big{grid-template-columns:repeat(auto-fill,minmax(max(160px,24%),1fr))}
 .tile{position:relative;aspect-ratio:3/4;overflow:hidden;background:#2b2630;color:#d9d2de;min-width:0}
@@ -2982,9 +3102,10 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .card>p{padding:30px;text-align:center;color:#c9c1cf}
 #top{position:absolute;top:0;inset-inline:0;display:flex;align-items:center;justify-content:space-between;padding:calc(6px + env(safe-area-inset-top,0px)) 6px 20px;background:linear-gradient(#0009,#0000)}
 #turn{position:absolute;top:calc(54px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);padding:5px 12px;border-radius:14px;background:#000a;font:600 14px/1.2 system-ui,sans-serif}
-#top span{font-weight:600;text-shadow:0 1px 3px #000}
+#top i{flex:1}#top span{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-weight:600;text-shadow:0 1px 3px #000}
 #hud button,#hud a,#hud input{pointer-events:auto}
 #rail{touch-action:none;position:absolute;right:6px;bottom:calc(84px + env(safe-area-inset-bottom,0px));display:grid;gap:6px;justify-items:center}
+#rail a{line-height:1.15;text-align:center}
 #rail button,#rail a{position:relative;width:60px;min-height:58px;flex-direction:column;gap:3px;font-size:13px;filter:drop-shadow(0 1px 2px #000b)}
 #rail svg{width:30px;height:30px}
 #rail::before{content:"";position:absolute;z-index:-1;inset:-90px -90px -90px -70px;background:radial-gradient(closest-side,#0006,#0004 40%,#0000);pointer-events:none}
@@ -3005,6 +3126,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #busy,#paused{position:absolute;inset:0;margin:auto;pointer-events:none}
 #busy{width:38px;height:38px;border:3px solid #fff4;border-top-color:#fff;border-radius:50%;animation:turn .8s linear infinite}
 #paused{width:84px;height:84px;padding:24px 21px 24px 27px;border-radius:50%;background:#0007;fill:#fff;stroke:#fff;stroke-width:1.5}
+#wait{position:absolute;left:0;right:0;top:0;height:3px;overflow:hidden;pointer-events:none;z-index:4}#wait i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:2px;background:linear-gradient(90deg,transparent,#ff4d7d,transparent);animation:run1 1.25s ease-in-out infinite}@keyframes run1{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
 @keyframes turn{to{transform:rotate(1turn)}}
 #fast{position:absolute;top:calc(64px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:16px;background:#0009;font-weight:600}
 #fail{position:absolute;top:50%;left:16px;right:78px;max-width:300px;margin:auto;transform:translateY(-50%);padding:18px 18px 10px;border-radius:16px;background:#141116ee;text-align:center}
@@ -3031,6 +3153,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 @media(prefers-reduced-motion:no-preference){.pop svg{animation:pop .42s cubic-bezier(.2,.8,.3,1)}@keyframes pop{0%{transform:scale(.6)}45%{transform:scale(1.32)}70%{transform:scale(.93)}}#rail .pop.on::after{content:"";position:absolute;top:-3px;left:50%;width:44px;height:44px;margin-left:-22px;border:3px solid #ff3d74;border-radius:50%;opacity:0;animation:ring .5s ease-out}@keyframes ring{0%{transform:scale(.4);opacity:.9}to{transform:scale(1.35);opacity:0}}}`;
   const ICON = {
     share: 'M12 15V4M8 7.5L12 3.500l4 4M6 11v9h12v-9',
+    full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', small: 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5',
     grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', close: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7',
     heart: 'M12 20s-8-4.7-8-10.6A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.4C20 15.300 12 20 12 20z', save: 'M6 4h12v16l-6-4.500L6 20z',
     open: 'M14 4h6v6M20 4l-9 9M18 14v5H5V6h5', loud: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11', mute: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5',
@@ -3040,7 +3163,13 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5', play: 'M7 4l13 8-13 8z', hand: 'M9 11V5.500a1.500 1.500 0 0 1 3 0V11m0-1a1.500 1.500 0 0 1 3 0v1.500m0-.5a1.500 1.500 0 0 1 3 0V15a6 6 0 0 1-6 6c-3 0-4.500-1.500-6-4.500L4.500 13a1.500 1.500 0 0 1 2.500-1.500L9 14',
   };
   // built without innerHTML, because strict sites refuse it
-  const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  // a button or switch only answers to the person, and only while it is on this screen
+  const answer = f => e => { if (made.has(e) || e.isTrusted && e.currentTarget.getRootNode() === screen0) return f(e); e.preventDefault(); };
+  let meant = null; // the switch that the person's own tap or key was for
+  const h = (tag, props = {}, ...kids) => {
+    const e = document.createElement(tag); for (const k of ['onclick', 'onchange', 'oninput']) if (props[k]) props = { ...props, [k]: answer(props[k]) };
+    Object.assign(e, props); e.append(...kids); return e;
+  };
   // a page can ask the browser's own search (window.find) for words on this screen, and so guess them letter by letter. It doesn't look at words that the style sheet draws
   const drawn = (tag, text, props = {}) => { const e = h(tag, props); e.classList.add('drawn'); e.dataset.t = text; e.setAttribute('aria-label', text); return e; };
   const icon = (name, cls) => {
@@ -3072,7 +3201,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     u.ask = h('input', { id: 'ask', type: 'text', placeholder: 'Search tags and captions', enterKeyHint: 'search', autocomplete: 'off', autocapitalize: 'off', spellcheck: false }); u.ask.setAttribute('aria-label', 'Search tags and captions');
     u.find = h('div', { id: 'find', hidden: true }, icon('find'), u.ask, iconButton('close', 'Close search', () => finder(false), { className: 'icon' })); u.chips = h('div', { id: 'chips', hidden: true });
     u.wrap = h('div', { id: 'wrap', hidden: true },
-      h('div', { id: 'bar' }, u.title, h('small', { id: 'ver', textContent: VERSION }), iconButton('find', 'Search', () => finder(ui.find.hidden), { className: 'icon' }), iconButton('gear', 'Settings', () => settings(), { className: 'icon' }), iconButton('close', 'Close', () => leave(), { className: 'icon' })),
+      h('div', { id: 'bar' }, u.title, h('small', { id: 'ver', textContent: VERSION }), iconButton('find', 'Search', () => finder(ui.find.hidden), { className: 'icon' }), iconButton('gear', 'Settings', () => settings(), { className: 'icon' }), u.full = iconButton('full', 'Full screen', () => wide(), { className: 'icon' }), iconButton('close', 'Close', () => leave(), { className: 'icon' })),
       u.find, u.chips, u.tabs, u.grid, u.reel);
     u.count = h('span');
     u.turn = h('div', { id: 'turn', hidden: true });
@@ -3081,23 +3210,25 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     u.keep = iconButton('save', 'Save', () => keep()); u.keep.append('Save');
     u.use = iconButton('hand', 'Use the player', () => { const f = cards.get(at)?.querySelector('iframe'); if (f) { f.classList.toggle('use'); toast(f.classList.contains('use') ? 'Tap the player. Tap Player again to swipe.' : 'Swiping is back on'); } }); u.use.append('Player');
     u.share = iconButton('share', 'Share', () => share()); u.share.append('Share');
-    u.link = h('a', { target: '_blank', rel: 'noopener noreferrer' }, icon('open'), 'Open');
+    u.link = h('a', { target: '_blank', rel: 'noopener noreferrer', tabIndex: 0, onclick: e => { if (!ui.link.href) { e.preventDefault(); leave(); } } }, icon('open'), 'Open post');
     u.info = h('div', { id: 'info' });
     u.seek = h('input', { id: 'seek', type: 'range', min: 0, max: 1000, value: 0, oninput: () => { if (live?.duration) { last = live.currentTime = live.duration * u.seek.value / 1000; sliding = true; u.fast.textContent = `${clock(live.currentTime)} / ${clock(live.duration)}`; u.fast.hidden = false; } }, onchange: () => { sliding = false; u.fast.hidden = true; } }); u.seek.setAttribute('aria-label', 'Position in the video');
     u.busy = h('div', { id: 'busy', hidden: true }); u.paused = icon('play'); u.paused.id = 'paused'; u.paused.setAttribute('hidden', ''); u.fast = h('div', { id: 'fast', hidden: true });
-    u.fail = h('div', { id: 'fail', hidden: true }); u.toast = h('div', { id: 'toast', hidden: true }); u.toast.setAttribute('role', 'status');
+    u.fail = h('div', { id: 'fail', hidden: true }); u.toast = h('div', { id: 'toast', hidden: true }); u.toast.setAttribute('role', 'status'); u.wait = h('div', { id: 'wait', hidden: true }, h('i'));
     u.hud = h('div', { id: 'hud', hidden: true }, u.info,
-      h('div', { id: 'top' }, iconButton('back', 'Back to the grid', () => toGrid(), { className: 'icon' }), u.count, u.sound),
-      u.rail = h('div', { id: 'rail' }, u.like, u.keep, u.share, u.use, u.link), u.turn, u.seek, u.busy, u.paused, u.fast, u.fail, u.toast);
+      h('div', { id: 'top' }, iconButton('back', 'Back to the grid', () => toGrid(), { className: 'icon' }), u.count, h('i'), u.sound, u.full1 = iconButton('full', 'Full screen', () => wide(), { className: 'icon' })),
+      u.rail = h('div', { id: 'rail' }, u.like, u.keep, u.share, u.use, u.link), u.turn, u.seek, u.busy, u.paused, u.fast, u.fail, u.wait, u.toast);
     for (const e of [u.fab, u.wrap, u.hud]) e.setAttribute('popover', 'manual');
     u.wrap.setAttribute('role', 'dialog'); u.wrap.setAttribute('aria-label', 'Swipe view');
     for (const t of ['click', 'input', 'change', 'pointerdown', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'keydown']) root.addEventListener(t, real, true);
     root.append(u.fab, u.wrap, u.hud);
     // the site must not react to taps meant for this screen
     for (const t of ['click', 'touchstart', 'touchmove', 'touchend', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel']) holder.addEventListener(t, e => e.stopPropagation(), { passive: true });
-    for (const e of [u.reel, u.info]) e.addEventListener('click', e => tapped(e.clientX, e.clientY, e.target)); // a mouse; touches go through early()
+    for (const e of [u.reel, u.info]) e.addEventListener('click', e => { const p = spotOf(e); tapped(p.x, p.y, e.target); }); // a mouse; touches go through early()
     u.reel.addEventListener('contextmenu', e => { if (list[at]?.kind === 'video') e.preventDefault(); }); // it would end holding for 2x
-    addEventListener('resize', () => { if (at < 0) return; for (const c of cards.values()) fitTall(c); level(); layout(); });
+    addEventListener('resize', () => { pin(); if (at >= 0) refit(); });
+    for (const t of ['resize', 'scroll']) window.visualViewport?.addEventListener(t, () => { if (on) pinSoon(); });
+    new ResizeObserver(() => { if (on) pinSoon(); }).observe(u.wrap);
     u.grid.addEventListener('scroll', () => { gridY = u.grid.scrollTop; if (nearEnd(u.grid)) more(); }, { passive: true });
     ui = u; listen(true, true);
     document.documentElement.append(holder);
@@ -3110,17 +3241,47 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (holder.parentNode === box) return;
     const was = gridY; box.append(holder);
     if (!on) { if (!ui.fab.hidden) front(ui.fab); return; }
-    front(ui.wrap); ui.grid.scrollTop = was; // moving it had put the grid back at the top
+    gridY = was; again();
+  };
+  const again = () => {
+    const was = gridY; front(ui.wrap); ui.grid.scrollTop = was; // moving it had put the grid back at the top
     if (lifted) try { lifted.v.hidePopover(); lifted.v.showPopover(); } catch {}
     if (at >= 0) front(ui.hud);
   };
+  const lens = () => { const v = window.visualViewport; return v ? { k: v.scale || 1, x: v.offsetLeft, y: v.offsetTop, w: v.width, h: v.height } : { k: 1, x: 0, y: 0, w: innerWidth, h: innerHeight }; };
+  const plainly = v => Math.abs(v.k - 1) < .01 && v.x < 1 && v.y < 1 && Math.abs(v.w - innerWidth) < 20 && Math.abs(v.h - innerHeight) < 20;
+  const spotOf = e => { const v = lens(); return { x: (e.clientX - v.x) * v.k, y: (e.clientY - v.y) * v.k }; }; // from the page's measure to this screen's
+  let pinning = 0, pinned = '';
+  const pin = () => {
+    pinning = 0; if (!ui) return;
+    const v = lens(), W = v.w * v.k, H = v.h * v.k, plain0 = plainly(v), now = plain0 ? '' + W : [W, H, v.x, v.y, v.k].join();
+    const put = plain0 ? { inset: '0 auto auto 0', width: W + 'px', height: '', scale: '' } : // the width is always set: a late advert can make the page wider at any moment
+      { inset: `${v.y + (v.h - H) / 2}px auto auto ${v.x + (v.w - W) / 2}px`, width: W + 'px', height: H + 'px', scale: String(1 / v.k) };
+    if (lifted) for (const [k, x] of Object.entries(plain0 ? { inset: '0', width: '100%', height: '100%', scale: 'none' } : put)) lifted.v.style.setProperty(k, x, 'important');
+    if (now === pinned) return; pinned = now;
+    for (const e of [ui.wrap, ui.hud]) Object.assign(e.style, put);
+    if (at >= 0) refit();
+  };
+  const pinSoon = () => { if (!pinning) pinning = requestAnimationFrame(pin); };
+  const refit = () => { for (const c of cards.values()) fitTall(c); level(); layout(); };
   const front = e => { e.hidden = false; try { if (e.matches(':popover-open')) e.hidePopover(); e.showPopover(); } catch {} };
+  const wide = () => {
+    if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});
+    const p = document.fullscreenEnabled && document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    p ? p.catch(() => toast('Full screen didn’t work here')) : toast('This website doesn’t allow full screen');
+  };
+  document.addEventListener('fullscreenchange', () => {
+    if (!on) return;
+    const yes = !!document.fullscreenElement;
+    for (const b of [ui.full, ui.full1]) { b.replaceChildren(icon(yes ? 'small' : 'full')); b.setAttribute('aria-label', yes ? 'Leave full screen' : 'Full screen'); }
+    again(); pin(); // the page itself is now the front one, so this screen goes in front of it once more
+  });
   const back = e => { try { e.hidePopover(); } catch {} e.hidden = true; };
   let toastTimer = 0;
   const toast = (t, ms = 3200) => { ui.toast.textContent = t; if (ui.toast.hidden) { ui.toast.hidden = false; ease(ui.toast, [{ opacity: 0, transform: 'translate(-50%,-10px)' }, { opacity: 1, transform: 'translate(-50%,0)' }], 200); } clearTimeout(toastTimer); toastTimer = setTimeout(() => { ui.toast.hidden = true; }, ms); };
 
   // ---------- the grid
-  const isSaved = it => saved.some(s => s.key === it.key);
+  const isSaved = it => saved.some(s => s.key === it.key.slice(0, 4000));
   const found = it => { if (!asked) return true; if (it.hit?.[0] !== asked || it.hit[1] !== asked.loose) it.hit = [asked, asked.loose, answers(it, asked)]; return it.hit[2]; };
   const matches = it => (filter === 'all' || filter === sortFor(it)) && found(it);
   let typing = 0;
@@ -3208,21 +3369,118 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       const now = [...box.querySelectorAll('[aria-current],[class*="current" i],[class*="active" i],span,strong,b')].map(e => e.textContent.trim()).find(t => /^\d{1,5}$/.test(t));
       const a = now && [...box.querySelectorAll('a[href]')].find(a => a.textContent.trim() === String(+now + 1)); if (a) return a;
     }
+    // a row without a telling name: at least two links that differ in their number only, and the number after the one shown
+    const digits = [...document.querySelectorAll('a[href]')].filter(a => /^\d{1,5}$/.test(a.textContent.trim())), form = a => a.href.replace(/\d+/g, '#');
+    for (const a of digits) for (let b = a.parentElement, i = 0; b && i < 3; b = b.parentElement, i++) {
+      const row = digits.filter(x => b.contains(x)); if (row.length < 2) continue; if (b.textContent.length > 300 || row.some(x => form(x) !== form(row[0]))) break;
+      const now = shownNumber(b); return now && row.find(x => +x.textContent === now + 1) || null;
+    }
     return null;
+  };
+  // the number that is marked, or the only one that isn't a link
+  const shownNumber = box => {
+    const n = [...box.querySelectorAll('*')].filter(e => /^\d{1,5}$/.test(e.textContent.trim()) && !e.childElementCount), on1 = e => e.closest('[aria-current],[class*="current" i],[class*="active" i],[class*="selected" i]');
+    const e = n.find(e => on1(e) && box.contains(on1(e)) && on1(e) !== box) || n.find(e => !e.closest('a[href],button,[role="button"],[onclick]')); return e ? +e.textContent : 0;
   };
   const nextPage = () => {
     const a = document.querySelector('a[rel~="next"],link[rel~="next"]') || [...document.querySelectorAll('a[href]')].find(a => /^(next|next page|older|older posts|next ?[›»→>]+|[›»→])$/i.test(tidy(a))) || numbered();
     return a && /^https?:/.test(a.href) && host(a.href) === location.hostname && a.href.split('#')[0] !== location.href.split('#')[0] ? a.href : '';
   };
+  const COUNT = /^(?:(?:page|pg\.?|seite|p[aá]gina)\s*)?(\d{1,5})\s*(?:\/|of|out of|de|von|sur|di)\s*(\d{1,6})$/i, ONWARD = /^(next( page)?|older( posts)?|(next )?[›»→>❯▶]{1,2}|siguiente|suivante?|weiter|nächste( seite)?|pr[oó]xim[ao]|avanti|volgende|次へ|次のページ|下一页|다음)$/i;
+  const showing = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility?.({ visibilityProperty: true }) !== false; };
+  // controls on a picture or inside a post turn that post's own pictures, not the page
+  const inPost = e => { if (e.closest('article,[role="article"],figure,dialog,[role="dialog"]')) return true; const r = e.getBoundingClientRect(); return items.some(i => { if (!i.el?.isConnected) return false; const q = i.el.getBoundingClientRect(); return q.width && r.left < q.right && r.right > q.left && r.top < q.bottom && r.bottom > q.top; }); };
+  const usable = e => showing(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && !/(^|[\s_-])(disabled|inactive)(?=[\s_-]|$)/i.test(e.getAttribute('class') || '') && !inPost(e) && !isAd(e, '', e.href) && !(/^https?:/.test(e.href || '') && host(e.href) !== location.hostname);
+  const PRESS = 'button,[role="button"],a,input[type="button"],[onclick],[class*="next" i]';
+  const pager = () => {
+    if (whole === location.href) return null;
+    let count = null;
+    for (const e of document.querySelectorAll('span,div,p,b,strong,li,td,label,small,h2,h3')) { if (e.childElementCount > 5 || e.textContent.length > 40) continue; const m = COUNT.exec(e.textContent.trim().replace(/\s+/g, ' ')); if (m && +m[1] > 0 && +m[1] <= +m[2] && +m[2] > 1 && showing(e) && !inPost(e)) { count = { e, a: +m[1], b: +m[2] }; if (e.childElementCount) continue; break; } }
+    const out = { a: count?.a || 0, b: count?.b || 0 }, link = nextPage(); if (link && !acts(new URL(link))) return { ...out, link };
+    if (count && count.a === count.b) return out;
+    const near = []; for (let b = count?.e.parentElement, i = 0; b && b !== document.body && i < 4 && b.offsetHeight < 400; b = b.parentElement, i++) near.push(b);
+    near.push(...document.querySelectorAll('[class*="pagin" i],[class*="pager" i],[aria-label*="pagination" i]'));
+    for (const box of near) {
+      const all = [...box.querySelectorAll(PRESS)].filter(usable), q = count?.e.getBoundingClientRect(), now = shownNumber(box);
+      const n = all.find(e => ONWARD.test(tidy(e) || e.value || '')) || all.find(e => /(^|[\s_-])next(?=[\s_-]|$)/i.test(e.id + ' ' + (e.getAttribute('class') || '')))
+        || q && all.find(e => { const r = e.getBoundingClientRect(); return !tidy(e) && e.querySelector('svg,img,i') && r.left >= q.right - 2 && Math.abs((r.top + r.bottom - q.top - q.bottom) / 2) < 30; }) // an arrow without words, right of the count
+        || now && all.find(e => e.textContent.trim() === String(now + 1));
+      if (n) return /^https?:/.test(n.href || '') && n.href.split('#')[0] !== location.href.split('#')[0] ? { ...out, link: n.href } : { ...out, press: n };
+      const s = listOf(box); if (s) return { ...out, a: out.a || s.selectedIndex + 1, b: out.b || s.options.length, pick: s };
+    }
+    const s = listOf(document); if (s) return { a: s.selectedIndex + 1, b: s.options.length, pick: s };
+    return count ? out : null;
+  };
+  // a list to choose a page from: its choices are the numbers from 1 up
+  const listOf = box => [...box.querySelectorAll('select')].find(s => usable(s) && s.options.length > 1 && s.selectedIndex >= 0 && s.selectedIndex + 1 < s.options.length && [...s.options].every((o, i) => /^\D{0,8}\d{1,5}\D{0,12}$/.test(o.text.trim()) && parseInt(/\d+/.exec(o.text)) === i + 1));
+  // an age, sign-in or "are you human" question is for the person, never passed by
+  const ROBOT = /(verify|prove|confirm)( that)? you( a|')re (a )?human|are you (a )?(human|robot)|checking your browser|unusual traffic|too many requests/i;
+  const stopSign = () => [...document.querySelectorAll('dialog[open],[role="dialog"],[class*="modal" i],[class*="overlay" i],[class*="popup" i],[class*="gate" i],form')].some(e => { if (!showing(e)) return false; const r = e.getBoundingClientRect(); if (r.width * r.height < innerWidth * innerHeight * .1) return false; const t = e.id + ' ' + e.getAttribute('class') + ' ' + e.textContent.slice(0, 600); return AGE.test(t) || ROBOT.test(t) || !!e.querySelector('input[type="password"]'); }) || [...document.querySelectorAll('iframe[src*="captcha" i],iframe[src*="challenge" i]')].some(e => showing(e) && e.offsetHeight > 60);
+  const goMark = v => store.set('go', v ? { t: Date.now(), host: location.hostname, post: at >= 0, filter } : null);
+  let paging = false;
+  const shown1 = () => { const m = media()[0].filter(e => /^(IMG|VIDEO)$/.test(e.tagName) && large(e)); return { n: m.length, sig: m.map(e => e.src || e.poster).join(), done: m.every(e => e.tagName === 'VIDEO' || e.complete) }; };
+  // Some galleries already name every picture in the page's own data and only show the first page of it. Then the rest is listed from there, without asking the site for more pages
+  let beyond1 = '', whole = ''; // tried on this address; everything is listed
+  const beyond = () => {
+    if (beyond1 === location.href) return 0; beyond1 = location.href; onRecord({ src: 'https://x/none0000.jpg' }); if (!data) return 0;
+    const mine = items.filter(i => i.kind === 'photo' && i.y !== undefined && !i.set), adr = i => i.first || i.low || i.src, idOf = i => path(adr(i)).match(/\d{4,}/g) || [], keys = new Map();
+    for (const i of mine.slice(0, 8)) for (const id of idOf(i)) for (const m of data.matchAll(new RegExp('"(\\w{1,20})"\\s*:\\s*"?' + id + '"?\\s*[,}]', 'g'))) { if (!keys.has(m[1])) keys.set(m[1], new Set()); keys.get(m[1]).add(i); }
+    const [key, by] = [...keys].sort((a, b) => b[1].size - a[1].size)[0] || []; if (!key || by.size < 3) return 0;
+    const all = [...data.matchAll(new RegExp('"' + key + '"\\s*:\\s*"?(\\d{4,})"?\\s*[,}]', 'g'))].map(m => m[1]), names = new Set(all), known1 = new Map();
+    for (const i of mine) for (const id of idOf(i)) if (!known1.has(id) && names.has(id)) known1.set(id, i);
+    // the pictures' addresses must be the same but for that number
+    const forms = new Set([...known1].map(([id, i]) => adr(i).split(id).join(' '))), [form] = forms; if (forms.size !== 1 || known1.size < 3) return 0;
+    const at0 = all.findLastIndex(id => known1.has(id)), one = known1.get(all[at0]), y = Math.max(...mine.map(i => i.y)); let n = 0;
+    for (const id of all.slice(at0 + 1, at0 + 3000)) {
+      const src = form.split(' ').join(id), k = keyOf(src); if (seen.has(k)) continue;
+      const it = hold({ kind: 'photo', src, poster: '', key: k, low: '', y, link: '', text: '', site: one.site }, document.createElement('i')); seen.set(k, it); items.push(it); n++;
+    }
+    if (n) whole = location.href;
+    return n;
+  };
+  const onward = async () => {
+    if (paging || busy) return; const p = pager(), last = 'That’s the last one on this page';
+    if (stopSign()) return toast('This site asks you something first. Close Swipe view to see it.');
+    if (!p?.link && !p?.press && !p?.pick) return toast(p?.b && p.a === p.b ? 'That was the last page' : last);
+    const say = p.a ? `Page ${p.a + 1}${p.b ? ' of ' + p.b : ''}` : 'Next page', before = items.length, i = at;
+    goMark(true); toast(say, 7000);
+    if (p.link) { location.href = p.link; return; }
+    paging = true; const first1 = shown1();
+    if (p.press) p.press.click(); else { p.pick.selectedIndex++; for (const t of ['input', 'change']) p.pick.dispatchEvent(new Event(t, { bubbles: true })); }
+    // listed only when the new pictures are all there and stand still, or they would come in the order they happened to load
+    let no = false, held1 = ''; for (const t = Date.now(); on && items.length === before && Date.now() - t < 8000;) {
+      await wait(200); await calm(); if (no = stopSign()) break;
+      const s = shown1(); if (s.sig !== first1.sig && s.n && s.sig === held1 && (s.done || Date.now() - t > 5000)) scan(); held1 = s.sig;
+    }
+    goMark(false); paging = false; if (!on) return;
+    if (no) return toast('This site asks you something first. Close Swipe view to see it.');
+    if (items.length === before) { note('', pageButton()); return toast('The next page brought nothing new'); }
+    dry = 0; show(); note(''); toast(say);
+    if (i >= 0 && at === i && list[i + 1]) step(1); else if (at < 0 && nearEnd(ui.grid)) more();
+  };
+  const pageButton = () => { const p = pager(); return p?.link || p?.press || p?.pick ? h('button', { className: 'pill main', textContent: p.a ? `Next page, ${p.a + 1}${p.b ? ' of ' + p.b : ''}` : 'Next page', onclick: () => onward() }) : ''; };
   const finished = () => {
-    const b = [], m = moreButton(), n = nextPage();
+    if (!asked && beyond()) { show(); note(''); return; }
+    const b = [], m = moreButton(), n = pageButton();
     const pill = (t, onclick, cls = 'pill') => h('button', { className: cls, textContent: t, onclick });
     if (m) b.push(pill('Load more', () => { m.click(); dry = 0; wait(600).then(more); }, 'pill main'));
-    if (n) b.push(pill('Next page', () => { try { sessionStorage.setItem('swipe-view-go', Date.now()); } catch {} location.href = n; }, 'pill main'));
-    b.push(pill('Look again', () => { dry = 0; more(); }));
+    if (n) b.push(n);
+    b.push(pill('Look again', () => { dry = 0; more(); })); const o = ownSearch(); if (o) b.push(o);
     note(asked ? told() : list.length ? 'That’s everything loaded on this page.' : `No ${{ photo: 'photos', gif: 'GIFs', video: 'videos' }[filter] || 'photos or videos'} found on this page.`, ...b);
   };
-  const told = () => asked.parts.length && asked.parts.every(p => p.aid !== undefined) && !prefs.adult ? 'That word is on the adult list, which is off. You can turn it on in the settings.' : `${list.length || 'No'} ${list.length === 1 ? 'post matches' : 'posts match'} “${asked.text}”, out of ${items.length} so far.`;
+  const told = () => !list.length && items.some(i => i.adult) && barred(pageWords()) ? 'Search is off on this page because of words in its title.' : !list.length && wordless() ? `No match for “${asked.text}”. The pictures on this page come without words, so there is little to search here.` : asked.parts.length && asked.parts.every(p => p.aid !== undefined) && !prefs.adult ? 'That word is on the adult list, which is off. You can turn it on in ' + (MENU ? 'the Tampermonkey menu.' : 'the settings.') : `${list.length || 'No'} ${list.length === 1 ? 'post matches' : 'posts match'} “${asked.text}”, out of ${items.length} so far.`;
+  // the site's own search box, for looking further than this page. It is only used when the person taps the button that says so
+  const ownSearch = () => {
+    const q = asked?.text; if (!q || barred(q) || asked.parts.some(p => p.aid !== undefined) && !prefs.adult) return '';
+    const box = [...document.querySelectorAll('form input[type="search"],form input[name="q" i],form input[name="s" i],form input[name*="search" i],form input[name*="query" i],form input[name^="keyword" i],form input[name="term" i],form input[id*="search" i]')].find(e => {
+      if (!/^(search|text|)$/.test(e.type) || e.disabled || e.readOnly || e.form.querySelector('[type="password"],[type="email"],textarea')) return false;
+      try { const u = new URL(e.form.getAttribute('action') || location.href, location.href), a = location.hostname.replace(/^www\./, ''), b = u.hostname.replace(/^www\./, ''); return /^https?:$/.test(u.protocol) && (a === b || a.endsWith('.' + b) || b.endsWith('.' + a)); } catch { return false; }
+    });
+    return box && h('button', { className: 'pill', textContent: `Search all of ${location.hostname.replace(/^www\./, '')} for “${q.slice(0, 40)}”`, onclick: () => {
+      goMark(true); box.value = q; for (const t of ['input', 'change']) box.dispatchEvent(new Event(t, { bubbles: true }));
+      const f = box.form; f.removeAttribute('target'); f.requestSubmit();
+    } });
+  };
   // resolves at the page's next change, or after this long
   let stir = () => {};
   const change = ms => new Promise(r => { const t = setTimeout(r, ms); stir = () => { stir = () => {}; clearTimeout(t); setTimeout(r, 40); }; });
@@ -3230,7 +3488,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (busy || !on || filter === 'saved') return;
     if (dry >= 4) return finished();
     // a search doesn't pull in the whole site by itself: it looks a few screens further, then asks
-    if (asked && hunted++ > 7) return note(told(), h('button', { className: 'pill main', textContent: 'Keep looking', onclick: () => { hunted = 0; more(); } }));
+    if (asked && hunted++ > 7) return note(told(), h('button', { className: 'pill main', textContent: 'Keep looking', onclick: () => { hunted = 0; more(); } }), ...[ownSearch()].filter(Boolean));
     busy = true; note('Loading more');
     const before = items.length, s = scroller();
     const bottom = () => s.scrollTop + s.clientHeight > s.scrollHeight - 4;
@@ -3270,6 +3528,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     lifted = { v, i, style: v.getAttribute('style'), pop: v.getAttribute('popover'), loop: v.loop };
     v.loop = !advert(v); // an advert must be able to end, or the video never comes
     for (const [k, x] of Object.entries({ position: 'fixed', inset: '0', width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none', margin: '0', padding: '0', border: '0', 'object-fit': 'contain', background: 'none', visibility: 'visible', display: 'block', 'pointer-events': 'none', 'z-index': '2147483647', transition: 'none', animation: 'none' })) v.style.setProperty(k, x, 'important');
+    pin();
     v.style.opacity = '1'; // these two stay open to animation, so the player moves together with its card
     v.setAttribute('popover', 'manual');
     try { v.showPopover(); } catch {}
@@ -3339,8 +3598,8 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     };
     tick = setInterval(step, 150); step();
   };
-  const mine = (i, it) => {
-    const c = cards.get(i); let v = c.querySelector('video');
+  const mine = (i, it, given) => {
+    const c = cards.get(i); let v = given || c.querySelector('video');
     if (!v) { v = film(it); c.append(v); }
     const give = () => { clearInterval(tick); if (list[at] === it && live === v) { it.failed = true; live = null; free(v); v.remove(); theirs(it); } };
     v.onerror = () => { if (v.getAttribute('src')) give(); };
@@ -3378,7 +3637,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const picture = (c, it) => {
     const big = it.kind === 'photo' ? it.src : it.poster, low = it.low && it.low !== big ? it.low : '';
-    const words = () => c.append(h('p', { textContent: it.link ? 'This picture can’t be shown from here. Tap Open to see it on its site.' : 'This picture didn’t load.' }));
+    const words = () => c.append(h('p', { textContent: it.link ? 'This picture can’t be shown from here. Tap Open post to see it on its site.' : 'This picture didn’t load.' }));
     if (low) c.append(h('img', { src: low, alt: '', draggable: false, onload: () => { fitTall(c); glow(c); } }));
     if (!big) { if (it.piece) c.append(cutOut(it.piece)); return; }
     const m = h('img', { className: 'late', alt: it.text || '', draggable: false, decoding: 'async' });
@@ -3387,37 +3646,74 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       const s = it.small || !it.of && it.el?.currentSrc;
       if (low) m.remove(); else if (s && s !== m.src && m.dataset.again !== '1') { m.dataset.again = '1'; m.src = s; } else { m.remove(); if (it.kind === 'photo') words(); }
     };
+    if (mainOf(host(big))) m.referrerPolicy = 'no-referrer';
     m.src = big; c.append(m);
   };
   // when the post on the screen is only a small preview, the full picture takes its place, softly and without moving anything
   let ask = null, small0 = 0;
+  // the clip on screen is a small copy, and the post's page has a bigger one: it goes on from the same moment
+  const biggerClip = async (it, i, stop) => {
+    const clipOf = () => cards.get(i)?.querySelector('video'); let v = clipOf();
+    for (let n = 0; n < 50 && !stop.aborted && !(v?.videoWidth); n++) { await wait(200); v = clipOf(); }
+    if (stop.aborted || !v?.videoWidth) return;
+    const W = ui.reel.clientWidth * devicePixelRatio, H = ui.reel.clientHeight * devicePixelRatio, w = v.videoWidth, src = it.src; it.full = 1;
+    if (Math.min(W / w, H / v.videoHeight) < 1.6 || misses > 3) return;
+    const to = pageOf(it), found = to && await readPage(to, stop).catch(() => null); if (stop.aborted || !found?.films?.length) return;
+    const name = clipName(src), poster = nameIn(it.poster), own = found.films.filter(u => u !== src && [name, poster].some(n => n && clipName(u) === n)), alone = !items.some(o => o !== it && o.link === it.link) && new Set(found.films.map(clipName)).size === 1;
+    const u = bestClip(own.length ? own : alone ? found.films.filter(u => u !== src) : []); if (!u) return;
+    const b = film({ src: u }); b.muted = true;
+    const ready = () => new Promise(done => { const end = ok => { clearTimeout(t); done(ok); }, t = setTimeout(end, 25000, false); b.oncanplay = () => end(true); b.onerror = () => end(false); stop.addEventListener('abort', () => end(false), { once: true }); });
+    const drop1 = () => { if (!b.isConnected) free(b); };
+    if (!await ready() || b.videoWidth < w * 1.2) return drop1();
+    const same = Math.abs(b.duration / v.duration - 1) < .1;
+    if (same && v.currentTime > .3) { const wanted = ready(); b.currentTime = Math.min(v.currentTime + .15, b.duration - .1); await wanted; }
+    await calm(); misses = 0; v = clipOf();
+    if (stop.aborted || !on || !v || list[i] !== it || it.src !== src) return drop1();
+    it.full = 2; it.src = u;
+    if (isSaved(it)) resave(all => { for (const o of all) if (o.key === it.key.slice(0, 4000)) o.src = web(u) || o.src; return all; });
+    const playing = live === v; b.muted = v.muted; b.className = 'in'; v.after(b); if (playing) { if (same) b.currentTime = v.currentTime; mine(i, it, b); }
+    setTimeout(() => { free(v); v.remove(); }, 90);
+  };
+  // a thin moving line while the full picture of the post on screen is on its way
+  let slow0 = 0;
+  const waiting = () => { clearTimeout(slow0); ui.wait.hidden = true; slow0 = setTimeout(() => { if (on && ask && list[at] === ask.it && ask.it.kind === 'photo') ui.wait.hidden = false; }, 900); };
   const sharpen = i => {
+    if (i === at) waiting();
     const it = list[i], c = cards.get(i);
-    if (!prefs.full || !it || !c || it.kind !== 'photo' || it.full) return null;
+    if (i === at && it) { if (it.away) toast(it.away); else if (/^Tap Open post to see/.test(ui.toast.textContent)) ui.toast.hidden = true; }
+    if (!prefs.full || !it || !c || it.full || it.kind !== 'photo' && !(direct(it) && it.link)) return null;
     if (ask?.it === it) return ask.done;
     ask?.stop.abort();
-    const stop = new AbortController(), s = stop.signal, mine = ask = { it, stop }, late = setTimeout(() => { it.full = 1; stop.abort(); }, 20000);
+    const stop = new AbortController(), s = stop.signal, mine = ask = { it, stop };
+    let more1 = 0, late = 0; const limit = () => {
+      if (arriving.has(s) && more1++ < 6) return late = setTimeout(limit, 15000);
+      it.full = arriving.has(s) && !it.slow ? 0 : 1; it.slow = true; stop.abort(); // one more try when the person comes back to it
+      if (arriving.has(s) && list[at] === it) toast('The full picture takes too long to arrive. The small one stays.');
+    };
+    late = setTimeout(limit, sortFor(it) === 'photo' ? 20000 : 60000); waiting();
     mine.done = (async () => {
+      if (it.kind === 'video') return biggerClip(it, i, s);
       const pics = () => [...c.querySelectorAll('img')];
       while (!s.aborted && pics().some(m => !m.complete)) await wait(120); // its own copies come first
       if (s.aborted) return;
       const m = pics().filter(m => m.naturalWidth).pop(), W = ui.reel.clientWidth * devicePixelRatio, H = ui.reel.clientHeight * devicePixelRatio;
-      if (m && (Math.min(W / m.naturalWidth, H / m.naturalHeight) < 1.6 || /\.gif$/i.test(path(m.src)))) { it.full = 1; return; }
-      const n = await fuller(it, m, s).catch(() => null);
+      if (m && (Math.min(W / m.naturalWidth, H / m.naturalHeight) < 1.6)) { it.full = 1; return; }
+      const to = hosted(it), n = await fuller(it, m, s).catch(() => null) || to && !s.aborted && await fromHost(it, to, s).catch(() => null);
       if (s.aborted) return;
+      if (to && !n) { it.full = 1; it.away = 'Tap Open post to see the full picture on ' + to.name; if (list[at] === it) toast(it.away); return; }
       it.full = 1;
       if (!n) { if (m && !prefs.told?.[location.hostname] && ++small0 > 2 && list[at] && (list[at] === it || list[at].full === 1)) { (prefs.told ||= {})[location.hostname] = 1; savePrefs(); toast('Only small pictures here so far. Open one big on the page itself, then come back: Swipe view learns how the site does it.', 5200); } return; }
-      it.full = 2; misses = 0; learn(small(it), n.src, it);
-      if (n.clip) { await calm(); it.sort = ''; it.kind = 'video'; it.poster = it.src || it.low; it.src = n.clip; it.redraw?.(); if (on && list[at] === it) setTimeout(() => turned(it)); return; }
+      it.full = 2; misses = 0; if (!to) learn(small(it), n.src, it);
+      if (n.clip) { await calm(); it.sort = ''; if (sortFor(it) === 'gif') it.gif = true; it.kind = 'video'; it.poster = it.src || it.low; it.src = n.clip; it.redraw?.(); if (on && list[at] === it) setTimeout(() => turned(it)); return; }
       await n.decode().catch(() => {}); await calm();
       if (m) { it.first ||= small(it); it.low = m.src; } it.src = n.src;
-      if (isSaved(it)) resave(all => { for (const o of all) if (o.key === it.key) o.src = it.src; return all; });
+      if (isSaved(it)) resave(all => { for (const o of all) if (o.key === it.key.slice(0, 4000)) o.src = web(it.src) || o.src; return all; });
       const shape = m ? n.naturalWidth / n.naturalHeight / (m.naturalWidth / m.naturalHeight) : 1;
       while (on && list[at] === it && zoom.z > base && Math.abs(shape - 1) > .03) await wait(200); // another shape would jump under the fingers
       if (!on || cards.get(i) !== c || list[i] !== it) return;
       c.querySelector('p')?.remove(); n.alt = it.text || ''; n.className = 'late'; n.style.transform = i === at ? zoomed() : rest(c);
       c.append(n); void n.offsetWidth; fitTall(c); reveal(n); glow(c);
-    })().finally(() => { clearTimeout(late); if (ask === mine) ask = null; });
+    })().finally(() => { clearTimeout(late); if (ask === mine) { ask = null; ui.wait.hidden = true; } });
     return mine.done;
   };
   const embed = (c, it) => {
@@ -3509,12 +3805,12 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   const share = async () => {
     const it = list[at], url = web(it.link) || web(it.src) || location.href;
-    try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Sharing is not allowed on this site. Tap Open instead.'); }
+    try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Sharing is not allowed on this site. Use the Open button instead.'); }
   };
   const keep = () => {
     const it = list[at]; if (!it) return;
     recall();
-    const had = isSaved(it), done = resave(all => had ? all.filter(s => s.key !== it.key) : [{ key: it.key, kind: it.kind, src: /^https?:/.test(it.src) ? it.src : '', poster: /^https?:/.test(it.poster) ? it.poster : '', link: web(it.link) || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), at: Date.now() }, ...all]);
+    const had = isSaved(it), done = resave(all => had ? all.filter(s => s.key !== it.key.slice(0, 4000)) : [{ key: it.key.slice(0, 4000), kind: it.kind, src: web(it.src), poster: web(it.poster), link: web(it.link) || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), at: Date.now() }, ...all]);
     if (!done) toast('This browser didn’t let me save it');
     mark(ui.keep, !had, had ? 'Save' : 'Saved'); pop(ui.keep); it.redraw?.();
   };
@@ -3534,10 +3830,17 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (lifted) lifted.v.style.transform = lifted.i === at && zoom.z > 1 ? zoomed() : shift(lifted.i);
   };
   const dim = o => { for (const e of [ui.info, ui.rail]) { e.style.opacity = o; e.style.visibility = o > 0 ? '' : 'hidden'; } };
+  // where the Open button leads, and what it says
+  const wayTo = it => {
+    const page = u => { u = web(u); try { return u && !isFile(path(u)) && !acts(new URL(u)) ? u : ''; } catch { return ''; } };
+    const own = page(it.link) || page(it.of?.link); if (own) return [own, 'Open post'];
+    const file = web(it.src) || web(it.link); if (file) return [file, it.kind === 'photo' ? 'Open picture' : 'Open video'];
+    return ['', 'Show on page'];
+  };
   const about = it => {
     ui.info.classList.remove('open');
     ui.info.replaceChildren(...(it.text ? [drawn('p', it.text)] : []), drawn('small', it.link ? host(it.link).replace(/^www\./, '') : it.site), ...(it.tags?.length ? [drawn('small', it.tags.slice(0, 14).map(t => '#' + t.replace(/[\s_]+/g, '')).join(' '), { className: 'tags' })] : []));
-    ui.link.hidden = !web(it.link); if (web(it.link)) ui.link.href = it.link; else ui.link.removeAttribute('href');
+    const [to, word] = wayTo(it); if (to) ui.link.href = to; else ui.link.removeAttribute('href'); ui.link.lastChild.textContent = word;
     ui.use.hidden = it.kind !== 'embed'; ui.sound.style.visibility = it.kind === 'video' ? '' : 'hidden';
     mark(ui.keep, isSaved(it), isSaved(it) ? 'Saved' : 'Save');
     ui.count.textContent = `${at + 1} of ${list.length}`; sides(it);
@@ -3617,7 +3920,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const turns1 = it => it?.kind === 'photo' && (it.set || !it.noSet && misses < 99 && !!pageOf(it));
   const go = dir => { if (list[at + dir]) step(dir); else edge(); };
-  const edge = () => { if (at < list.length - 1 || filter === 'saved') return; hunted = 0; toast(busy ? 'Loading more' : dry >= 4 ? 'That’s the last one on this page' : 'Loading more'); if (dry < 4) more(); };
+  const edge = () => { if (at < list.length - 1 || filter === 'saved') return; hunted = 0; if (dry >= 4 && !busy) return onward(); toast(busy ? 'Loading more' : dry >= 4 ? 'That’s the last one on this page' : 'Loading more'); if (dry < 4) more(); };
   // a finger that lands during the movement catches the picture where it is
   const grab = () => {
     if (!moving) return;
@@ -3646,6 +3949,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     let to = keys ? screen0.activeElement || holder : e.type === 'pointerup' && downOn || under(e);
     if (e.type === 'pointerdown') downOn = to; else if (tap) { if (!keys && downOn && button(downOn) !== button(to)) to = holder; downOn = null; }
     if (to === holder) return;
+    if (tap) meant = to.closest?.('label')?.querySelector('input') || null;
     if (/^mouse|^aux/.test(e.type) || to.closest?.('input,label')) return; // sliders and switches work by themselves
     const ok = hand(to, new (tap ? MouseEvent : PointerEvent)(e.type, { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, pointerId: e.pointerId }));
     if (tap || !ok) e.preventDefault();
@@ -3654,14 +3958,14 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // what is typed here is not for the page
   for (const t of ['input', 'beforeinput', 'keyup', 'keypress', 'paste', 'change']) addEventListener(t, e => {
     if (!ui || e.target !== holder || screen0.activeElement !== ui.ask) return; e.stopImmediatePropagation();
-    if (t === 'input') { clearTimeout(typing); typing = setTimeout(() => search(ui.ask.value), 220); }
+    if (t === 'input' && e.isTrusted) { clearTimeout(typing); typing = setTimeout(() => search(ui.ask.value), 220); }
   }, true);
   const TOUCHES = ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel'];
   // only while a post is on screen may a touch wait for this script; elsewhere scrolling stays free
   const listen = (yes, passive) => { for (const t of TOUCHES) yes ? addEventListener(t, early, { capture: true, passive }) : removeEventListener(t, early, true); };
   const points = e => {
-    const t = [...e.touches].slice(0, 2);
-    return { n: t.length, x: t.reduce((a, b) => a + b.clientX, 0) / t.length, y: t.reduce((a, b) => a + b.clientY, 0) / t.length, d: t[1] ? Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) : 0 };
+    const t = [...e.touches].slice(0, 2).map(spotOf);
+    return { n: t.length, x: t.reduce((a, b) => a + b.x, 0) / t.length, y: t.reduce((a, b) => a + b.y, 0) / t.length, d: t[1] ? Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y) : 0 };
   };
   const speedUp = yes => { if (live) live.playbackRate = yes ? 2 : 1; ui.fast.textContent = '2x speed'; ui.fast.hidden = !yes; };
   const touch = e => {
@@ -3740,7 +4044,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const wheel = e => {
     e.preventDefault();
-    if (e.ctrlKey) return zoomTo(zoom.z * (e.deltaY < 0 ? 1.15 : .87), e.clientX, e.clientY);
+    if (e.ctrlKey) { const p = spotOf(e); return zoomTo(zoom.z * (e.deltaY < 0 ? 1.15 : .87), p.x, p.y); }
     if (!moving && strip(e.deltaY > 0 ? 1 : -1)) { zoomTo(zoom.z, 0, 0, 0, -e.deltaY); wheeled = Date.now(); return; }
     if (moving || Date.now() - wheeled < 420 || Math.abs(e.deltaY) < 8) return;
     wheeled = Date.now(); go(e.deltaY > 0 ? 1 : -1);
@@ -3750,8 +4054,8 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const fromTile = (i, back) => {
     const t = ui.tiles.children[i]?.getBoundingClientRect(), W = ui.reel.clientWidth, H = tall();
     if (!t?.width) return [{ opacity: 0 }, { opacity: 1 }];
-    const s = Math.max(t.width / W, t.height / H);
-    return [{ transform: `translate(${t.x + t.width / 2 - W / 2}px,${t.y + t.height / 2 - H / 2}px) scale(${s})`, opacity: back ? 0 : .3 }, { transform: 'none', opacity: 1 }];
+    const k = lens().k, s = Math.max(t.width * k / W, t.height * k / H), c = spotOf({ clientX: t.x + t.width / 2, clientY: t.y + t.height / 2 });
+    return [{ transform: `translate(${c.x - W / 2}px,${c.y - H / 2}px) scale(${s})`, opacity: back ? 0 : .3 }, { transform: 'none', opacity: 1 }];
   };
   // shown the first time only, and never in the way: touches go through it, and the first one sends it off
   let hinted = null;
@@ -3785,7 +4089,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (gone) choose('saved');
     else show();
     const t = ui.tiles.children[Math.min(i, list.length - 1)];
-    t?.scrollIntoView({ block: 'center' }); t?.focus({ preventScroll: true });
+    if (t) ui.grid.scrollTop = t.offsetTop - (ui.grid.clientHeight - t.offsetHeight) / 2; t?.focus({ preventScroll: true });
     const end = () => { if (at < 0) { ui.reel.hidden = true; empty(); } };
     if (quick || gone) return end();
     for (const [n, c] of cards) c.style.transform = `translate3d(0,${(n - i) * 100}%,0)`;
@@ -3795,20 +4099,22 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // ---------- the pink button can be dragged anywhere, so it need not cover the site's own buttons
   const movable = b => {
     const put = () => {
-      if (!prefs.spot) return;
-      const { left, y } = prefs.spot;
-      b.style.inset = `${Math.max(8, Math.min(innerHeight - 60, y * innerHeight))}px auto auto ${left ? 14 : document.documentElement.clientWidth - 66}px`;
+      const v = lens(), W = v.w * v.k, H = v.h * v.k, { left, y } = prefs.spot || {};
+      if (!prefs.spot && plainly(v)) return Object.assign(b.style, { inset: '', scale: '' });
+      Object.assign(b.style, { inset: `${v.y + (y === undefined ? H - 128 : Math.max(8, Math.min(H - 60, y * H))) / v.k}px auto auto ${v.x + (left ? 14 : W - 66) / v.k}px`, scale: String(1 / v.k), transformOrigin: '0 0' });
     };
     let p = null, moved = false;
-    b.addEventListener('pointerdown', e => { const r = b.getBoundingClientRect(); p = { x: e.clientX - r.x, y: e.clientY - r.y, sx: e.clientX, sy: e.clientY }; moved = false; b.setPointerCapture(e.pointerId); });
+    const own = e => e.isTrusted || made.has(e);
+    b.addEventListener('pointerdown', e => { if (!own(e)) return; const r = b.getBoundingClientRect(); p = { x: e.clientX - r.x, y: e.clientY - r.y, sx: e.clientX, sy: e.clientY }; moved = false; b.setPointerCapture(e.pointerId); });
     b.addEventListener('pointermove', e => {
-      if (!p || !moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 9) return;
+      if (!own(e) || !p || !moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 9) return;
       moved = true; b.classList.add('drag'); b.style.inset = `${e.clientY - p.y}px auto auto ${e.clientX - p.x}px`;
     });
-    b.addEventListener('pointerup', e => { if (p && moved) { prefs.spot = { left: e.clientX < innerWidth / 2, y: Math.max(0, e.clientY - p.y) / innerHeight }; savePrefs(); b.classList.remove('drag'); put(); } p = null; });
+    b.addEventListener('pointerup', e => { if (!own(e)) return; if (p && moved) { const v = lens(); prefs.spot = { left: e.clientX - v.x < v.w / 2, y: Math.max(0, e.clientY - p.y - v.y) / v.h }; savePrefs(); b.classList.remove('drag'); put(); } p = null; });
     b.addEventListener('pointercancel', () => { p = null; b.classList.remove('drag'); put(); });
     b.addEventListener('click', e => { if (moved) { moved = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
-    addEventListener('resize', put);
+    let due1 = 0; const soon = () => { if (!on && !b.hidden && !due1) due1 = requestAnimationFrame(() => { due1 = 0; if (!moved) put(); }); };
+    addEventListener('resize', put); for (const t of ['resize', 'scroll']) window.visualViewport?.addEventListener(t, soon);
     put();
   };
 
@@ -3819,19 +4125,19 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     const shade = h('div', { id: 'shade', onclick: () => shut?.() }), here = location.hostname;
     let y0 = 0, t0 = 0, d = 0;
     const fold = () => { shut = null; const o = getComputedStyle(shade).opacity; shade.style.pointerEvents = 'none'; ease(shade, [{ opacity: o }, { opacity: 0 }], 200).onfinish = () => { shade.remove(); sheet.remove(); }; sheet.style.transform = 'translateY(100%)'; ease(sheet, [{ transform: `translateY(${d}px)` }, { transform: 'translateY(100%)' }], 200); shade.style.opacity = 0; };
-    const box = (t, more, is, set) => h('label', {}, h('span', {}, t, ...(more ? [h('small', { textContent: more })] : [])), h('input', { type: 'checkbox', checked: is, onchange: e => { set(e.target.checked); savePrefs(); } }));
+    const box = (t, more, is, set) => h('label', {}, h('span', {}, t, ...(more ? [h('small', { textContent: more })] : [])), h('input', { type: 'checkbox', checked: is, onchange: e => { if (meant !== e.target) { e.target.checked = !e.target.checked; return; } meant = null; set(e.target.checked); savePrefs(); } }));
     const sheet = h('div', { id: 'sheet' },
       h('h3', { textContent: 'Settings' }),
       box('Play the next post automatically', 'After a video ends, or 5 seconds on a photo', prefs.auto, v => { prefs.auto = v; }),
       box('Look for full-size pictures', 'When a post only has a small preview, its page on the same site is read once to find the big one. Uses more data.', prefs.full, v => { prefs.full = v; if (v) { misses = 0; sharpen(at); } else ask?.stop.abort(); }),
-      box('Adult words in search', 'Only on posts that the site itself marks as adult.', !!prefs.adult, v => { prefs.adult = v; if (asked) { const t = asked.text; asked = null; search(t); } ui.chips.dataset.now = ''; if (!ui.find.hidden) chips(); }),
+      ...(MENU ? [] : [box('Adult words in search', 'Only on posts that the site itself marks as adult.', !!prefs.adult, adultWords)]), // a bookmark has no menu
       box('Bigger pictures in the grid', '', prefs.big, v => { prefs.big = v; ui.tiles.classList.toggle('big', v); }),
       box('Hide the pink button on ' + here.replace(/^www\./, ''), 'You can still open Swipe view from the Tampermonkey menu. The button can also be dragged anywhere.', prefs.hidden.includes(here), v => { prefs.hidden = prefs.hidden.filter(x => x !== here); if (v) prefs.hidden.push(here); }),
       h('button', { className: 'pill', textContent: 'Done', onclick: () => shut?.() }));
     sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Settings');
     // pulling it down closes it
-    sheet.addEventListener('touchstart', e => { y0 = sheet.scrollTop > 0 ? NaN : e.touches[0].clientY; t0 = e.timeStamp; }, { passive: true });
-    sheet.addEventListener('touchmove', e => { const v = e.touches[0].clientY - y0; if (!d && !(v > 6)) return; if (e.cancelable) e.preventDefault(); d = Math.max(.1, v); sheet.style.transform = `translateY(${d}px)`; shade.style.opacity = 1 - d / sheet.offsetHeight; }, { passive: false });
+    sheet.addEventListener('touchstart', e => { y0 = sheet.scrollTop > 0 ? NaN : spotOf(e.touches[0]).y; t0 = e.timeStamp; }, { passive: true });
+    sheet.addEventListener('touchmove', e => { const v = spotOf(e.touches[0]).y - y0; if (!d && !(v > 6)) return; if (e.cancelable) e.preventDefault(); d = Math.max(.1, v); sheet.style.transform = `translateY(${d}px)`; shade.style.opacity = 1 - d / sheet.offsetHeight; }, { passive: false });
     const letGo = e => {
       if (!d) return;
       if (e.type === 'touchend' && (d > sheet.offsetHeight * .3 || d > 24 && d / (e.timeStamp - t0) > .5)) return shut?.();
@@ -3870,7 +4176,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // the browser puts the page back where it was on opening; go on from the last post watched instead
   let spotY = 0;
   const stay = () => { for (const t of [0, 90]) setTimeout(() => { if (!on) scrollTo(now({ top: spotY })); }, t); };
-  const leave = () => { close(); look(); if (guarded && movedOn(location.href)) guarded = false;
+  const leave = () => { if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {}); close(); look(); if (guarded && movedOn(location.href)) guarded = false;
     if (guarded) { guarded = false; swallow = true; history.back(); setTimeout(() => { swallow = false; }, 1000); } };
   const first = () => { for (const t of ['touchend', 'click', 'keydown']) removeEventListener(t, first, true); setTimeout(() => { if (on && !guarded) guard(); }); };
   const open = () => {
@@ -3879,7 +4185,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (page !== location.href || !items.length) { page = location.href; items = []; seen = new Map(); known = new WeakMap(); owner = new WeakMap(); boxes = new WeakMap(); empties = new WeakSet(); stands = new Set(); turns = new Set(); skipped = 0; gathered = 0; }
     asked = null; ui.find.hidden = ui.chips.hidden = true; ui.ask.value = '';
     recall();
-    on = true; seenLast = null; home = scrollY; back(ui.fab); front(ui.wrap); ease(ui.wrap, [{ opacity: 0, transform: 'translateY(16px)' }, { opacity: 1, transform: 'none' }], 200);
+    on = true; seenLast = null; home = scrollY; back(ui.fab); pin(); front(ui.wrap); ease(ui.wrap, [{ opacity: 0, transform: 'translateY(16px)' }, { opacity: 1, transform: 'none' }], 200);
     // Firefox's back button skips a step of the page that nobody has touched (after Next page), so then our own step waits for the first touch
     if (navigator.userActivation?.hasBeenActive !== false) guard();
     else for (const t of ['touchend', 'click', 'keydown']) addEventListener(t, first, { capture: true, passive: true });
@@ -3926,11 +4232,18 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (any(document.querySelectorAll('img,video,iframe,shreddit-post,[style*="url("]')) || looks++ < 6 && media().some(any)) { build(); front(ui.fab); }
   };
   window.__swipeView = { open, close };
-  try { if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('Open Swipe view', () => open()); } catch {}
-  let resume = false;
-  try { resume = Date.now() - sessionStorage.getItem('swipe-view-go') < 60000; sessionStorage.removeItem('swipe-view-go'); } catch {}
+  try { if (MENU) GM_registerMenuCommand('Open Swipe view', () => open()); } catch {}
+  let item0; const adultItem = () => { try { item0 = GM_registerMenuCommand(`Adult words in search: ${prefs.adult ? 'on' : 'off'}`, () => { adultWords(!store.get('prefs', {}).adult); adultItem(); if (on) toast(`Adult words in search are ${prefs.adult ? 'on' : 'off'}`); }, item0 === undefined ? {} : { id: item0 }); } catch {} };
+  if (MENU) adultItem();
+  let resume = null;
+  resume = store.get('go', null); if (resume?.host !== location.hostname || !(Math.abs(Date.now() - resume.t) < 60000)) resume = null; else store.set('go', null);
+  // arriving on the next page: at its first post, if the person came from a post
+  const arrive = async () => {
+    open(); if (!on) return; if (/^(photo|gif|video)$/.test(resume.filter)) choose(resume.filter);
+    if (resume.post === true) for (const t = Date.now(); on && at < 0 && Date.now() - t < 6000; await wait(150)) if (list.length) return toReel(0);
+  };
   const boot = f => { try { f(); } catch (e) { const d = document.createElement('div'); d.textContent = `Swipe view ${VERSION} hit a problem: ${e.message}`; d.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:2147483647;padding:12px;background:#e8245e;color:#fff;font:16px sans-serif'; d.onclick = () => d.remove(); document.documentElement.append(d); clearInterval(looking); } };
   let looking = 0;
   if (AUTO_OPEN) boot(open);
-  else { setTimeout(() => boot(resume ? open : offer), 900); looking = setInterval(() => boot(offer), 2000); }
+  else { setTimeout(() => boot(resume ? arrive : offer), 900); looking = setInterval(() => boot(offer), 2000); }
 })();
