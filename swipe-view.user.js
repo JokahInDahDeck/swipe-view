@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Swipe view
 // @namespace    swipe-view
-// @version      1.8
+// @version      1.11
 // @description  Shows the photos and videos on the page you have open as a clean grid you can swipe through, without the ads.
 // @match        *://*/*
 // @noframes
@@ -22,6 +22,13 @@
 // @connect      pixhost.cc
 // @connect      pixhost.to
 // @connect      imagebam.com
+// @connect      jokahindahdeck.github.io
+// @connect      i.imgur.com
+// @connect      pbs.twimg.com
+// @connect      pics.wikifeet.com
+// @connect      imagex1.sx.cdn.live
+// @connect      atto.scrolller.com
+// @connect      zepto.scrolller.com
 // @sandbox      JavaScript
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/JokahInDahDeck/swipe-view/main/swipe-view.user.js
@@ -29,7 +36,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '1.8';
+  const VERSION = '1.11';
   const AUTO_OPEN = false; // the bookmark copy sets this to true
   const MIN = 120;         // smaller pictures are treated as icons
   if (window.__swipeView) { window.__swipeView.open(); return; }
@@ -46,17 +53,45 @@
       try { typeof GM_setValue === 'function' ? GM_setValue(k, JSON.stringify(v)) : localStorage.setItem('swipe-view-' + k, JSON.stringify(v)); return true; } catch { return false; }
     },
   };
-  const prefs = Object.assign({ big: false, auto: false, loud: false, full: true, spot: null, hidden: [] }, store.get('prefs', {}));
+  const prefs = Object.assign({ big: false, auto: false, loud: false, full: true, ai: 0, spot: null, hidden: [] }, store.get('prefs', {}));
   const MENU = typeof GM_registerMenuCommand === 'function';
   // the adult words setting is only changed by its own switch: another tab that was open before can't bring an old value back
-  const savePrefs = own => { if (!own) prefs.adult = !!store.get('prefs', {}).adult; return store.set('prefs', prefs); };
+  const savePrefs = own => { if (!own) { const p = store.get('prefs', {}); prefs.adult = !!p.adult; prefs.ai = +p.ai || 0; } return store.set('prefs', prefs); };
   const adultWords = v => { prefs.adult = v; savePrefs(true); if (!ui) return; if (asked) { const t = asked.text; asked = null; search(t); } ui.chips.dataset.now = ''; if (!ui.find.hidden) chips(); };
   // Saved, as far as this website may know: only what was saved on it, or on a part of it (someone's blog.site.com is not the same as site.com).
   // The rest stays in the add-on's storage, is never put on the page, and is written back as it was
   let saved = [];
-  const here = location.hostname.replace(/^www\./, ''), ours = s => { const a = String(s?.site || '').replace(/^www\./, ''); return a === here || a.endsWith('.' + here); };
+  const here = location.hostname.replace(/^www\./, ''), ours = s => { if (PRIVATE) return true; const a = String(s?.site || '').replace(/^www\./, ''); return a === here || a.endsWith('.' + here); };
+  const HOMEPAGE = 'https://jokahindahdeck.github.io/swipe-view/saved.html';
+  const PRIVATE = MENU && location.origin + location.pathname === HOMEPAGE && window.top === window.self;
+  const TAB = !MENU; // the bookmark copy keeps its list in the site's own storage and has no page of its own
   const recall = () => { saved = store.get('saved', saved).filter(ours); };
-  const resave = change => { const all = store.get('saved', null, true); if (!all) return false; const rest = all.filter(s => !ours(s)); saved = change(all.filter(ours)).slice(0, 1000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
+  const resave = change => { const all = store.get('saved', null, true); if (!all) return false; const rest = all.filter(s => !ours(s)); saved = change(all.filter(ours)); if (!PRIVATE) saved = saved.slice(0, 1000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
+
+  // ---------- folders
+  const SYMS = {
+    star: 'M12 3l2.700 5.800 6.300.7-4.700 4.300 1.300 6.200L12 16.900 6.400 20l1.300-6.200L3 9.500l6.300-.7z', heart: 'M12 20s-8-4.700-8-10.600A4.400 4.400 0 0 1 12 7a4.400 4.400 0 0 1 8 2.400C20 15.300 12 20 12 20z',
+    moon: 'M19 14.500A8 8 0 0 1 9.500 5a8 8 0 1 0 9.500 9.500z', drop: 'M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z', leaf: 'M5 19C4 9 10 4 20 4c0 10-5 16-15 15z', bolt: 'M13 3L5 13.500h6L10 21l9-11h-6.500z',
+    crown: 'M4 18V7l4.500 4L12 5l3.500 6L20 7v11z', flag: 'M6 21V4h13l-3 4.500 3 4.500H7', circle: 'M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16z', square: 'M5 5h14v14H5z', triangle: 'M12 4l9 16H3z', diamond: 'M12 3l8 9-8 9-8-9z',
+  };
+  const HUES = { red: '#ff5a5f', orange: '#ff9f43', yellow: '#ffd93d', green: '#4cd07d', teal: '#3ecfcf', blue: '#5aa9ff', purple: '#b88cff', pink: '#ff7ac6' };
+  const FOLDERS = 40;
+  // null: the list can't be read, so it is left alone
+  const binsRaw = () => { const v = store.get('folders', null, true); return Array.isArray(v) ? v : null; };
+  const bins = () => (binsRaw() || []).filter(f => f && typeof f.id === 'string').map(f => ({ id: f.id, sym: Object.hasOwn(SYMS, f.sym) ? f.sym : 'circle', hue: Object.hasOwn(HUES, f.hue) ? f.hue : 'blue', name: PRIVATE ? String(f.name || '').slice(0, 60) : '' }));
+  const binWord = f => `${f.hue[0].toUpperCase()}${f.hue.slice(1)} ${f.sym}`;
+  const inBin = (it, id) => Array.isArray(it?.folders) && it.folders.includes(id);
+  // without a colour, the one that this symbol, and then any symbol, has least
+  const nextHue = sym => { const all = bins(), n = h => all.filter(f => f.hue === h && f.sym === sym).length * 100 + all.filter(f => f.hue === h).length; return Object.keys(HUES).reduce((a, b) => n(b) < n(a) ? b : a); };
+  const makeBin = (sym, hue = nextHue(sym), name = '') => {
+    const all = binsRaw(); if (!all) { toast('This browser didn’t let me read the folders'); return ''; } if (all.length >= FOLDERS) { toast(`${FOLDERS} folders is the most there can be`); return ''; }
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    if (store.set('folders', [...all, { id, sym, hue, name, at: Date.now() }])) return id; toast('This browser didn’t let me save it'); return '';
+  };
+  const editBin = (id, to) => { const all = binsRaw(); return !!all && store.set('folders', to ? all.map(f => f?.id === id ? { ...f, ...to } : f) : all.filter(f => f?.id !== id)); };
+  const sorted = (s, ids) => { const { folders, ...rest } = s; return ids.length ? { ...rest, folders: ids } : rest; };
+  // the picture of a folder: a symbol in its colour
+  const badge1 = f => { const e = icon('f-' + f.sym, 'sym'); e.style.color = HUES[f.hue]; return e; };
 
   // ---------- small helpers
   // the same few addresses are taken apart many times for every picture, which is slow, so the parts are kept until the next scan
@@ -494,6 +529,12 @@
     let ref = new WeakRef(el);
     return Object.defineProperty(it, 'el', { get: () => ref.deref(), set: e => { ref = new WeakRef(e); } });
   };
+  const chat = () => /(^|\.)discord\.com$/.test(location.hostname) || !!document.querySelector('ol[data-list-id="chat-messages"]');
+  const rowOf = el => el.closest?.('li[id^="chat-messages-"]') || null;
+  // messages are numbered in the order they were written; too long for a plain number
+  const numberOf = el => (/-(\d{5,25})$/.exec(rowOf(el)?.id || '')?.[1] || '').padStart(25, '0');
+  const messageLink = el => { const n = /-(\d{5,25})$/.exec(rowOf(el)?.id || '')?.[1], at0 = /^\/channels\/[\w@]+\/\d+/.exec(location.pathname)?.[0]; return n && at0 ? location.origin + at0 + '/' + n : ''; };
+  let floor = ''; // the oldest message listed: while the screen is open only older ones are added, so nothing on it changes places
   let items = [], seen = new Map(), page = location.href, holder = null, skipped = 0;
   // elements already listed, with the address they had then; feeds reuse elements for new posts
   const signOf = e => (e.currentSrc || e.src || e.style.backgroundImage) + '|' + (e.poster || '');
@@ -563,6 +604,8 @@
   let places = [document]; // the page and the components inside it, as the last scan found them
   const media = () => { places = roots(); paint(); return places.map(r => [...r.querySelectorAll(walls ? LOOK + ',' + walls : LOOK)]); };
   const scan = (most = Infinity) => {
+    if (PRIVATE) return 0;
+    const talk = chat(); if (talk) most = Infinity;
     let added = 0; parts.clear(); kinds = null; survey = null; verdicts = new WeakMap();
     const found = media().flat(); standIns(found); sheetsIn(found); found.push(...frames(found));
     // in the order they appear, also when some sit inside the site's own components
@@ -577,12 +620,14 @@
     const over = [...document.querySelectorAll('dialog[open],[aria-modal="true"]')].filter(e => e.offsetHeight > innerHeight * .4).at(-1);
     const rank = over ? new Map(found.map(e => [e, top.get(e) - (over.contains(e) ? 1e7 : 0)])) : top;
     found.sort((a, b) => rank.get(a) - rank.get(b));
+    if (talk) { const n = new Map(found.map((e, i) => [e, [numberOf(e), i]])); found.sort((a, b) => { const x = n.get(a), y = n.get(b); return x[0] === y[0] ? x[1] - y[1] : x[0] < y[0] ? 1 : -1; }); }
     // a video's still picture is not listed as a photo too
     const posters = new Set(found.filter(e => e.tagName === 'VIDEO' && e.poster).map(e => keyOf(abs(e.poster))));
     for (const el of found) {
       if (added >= most) break; // the next scan goes on from here
       const sign = signOf(el);
       if (known.get(el) === sign) continue;
+      if (talk && (!rowOf(el) || floor && numberOf(el) > floor || el.closest('[class*="sticker" i],[class*="emoji" i],[class*="avatar" i]'))) continue;
       if (el.closest(SKIP) && !el.closest('article,main')) continue;
       const m = read(el);
       if (!m) continue;
@@ -611,10 +656,12 @@
       // what the site already shows: instant, while the bigger copy loads
       const low = el.tagName === 'IMG' && el.naturalWidth > 95 ? abs(el.currentSrc || el.src) : m.small || el.tagName === 'IMG' && m.kind === 'photo' && smaller(el) || '';
       if (m.kind === 'photo' && turns.has(sortOf(el))) { m.kind = 'video'; m.poster = m.src; m.src = ''; m.thumb = true; }
-      const it = hold({ ...m, low, key, y, link: m.to || postLink(el), text: m.text || caption(el), site: location.hostname.replace(/^www\./, '') }, el);
-      if (saysGif(el)) it.gif = true;
+      const it = hold({ ...m, low, key, y, link: talk && messageLink(el) || m.to || postLink(el), text: m.text || caption(el), site: location.hostname.replace(/^www\./, '') }, el);
+      if (saysGif(el) || talk && el.tagName === 'VIDEO' && el.loop && (el.autoplay || /^gif$/i.test(el.getAttribute('aria-label') || ''))) it.gif = true;
+      if (talk) it.number = numberOf(el);
       seen.set(key, it); items.push(it); added++; if (el.tagName === 'IMG' && it.link) { it.first = m.poster || m.src; owner.set(el, it); } if (m.kind === 'photo') it.sort = sortOf(el); around(el, it); if (player || m.empty) boxes.set(el, it);
     }
+    if (talk) floor = items.reduce((a, i) => i.number && (!a || i.number < a) ? i.number : a, '');
     if (added) setTimeout(collect, 60);
     return added;
   };
@@ -625,7 +672,7 @@
   // links that do something instead of showing something
   const ACTS = /^((log|sign)[-_]?(out|off)\d?|deactivate|delete|remove|report|flag|ban|(un)?subscribe|(un)?(follow|like|save|block|pin|fav(ou?rite)?s?|bookmark|join|mute|hide)|(up|down)?vote|rate|toggle|(add[-_]?to[-_]?)?cart|buy|pay|order|checkout|purchase|download|confirm|accept|verify|markread|thumbs?[-_]?(up|down)|close|cancel|leave)([-_]?(up|down|it|this|post|item|image|photo|picture|comment|account|user|all|terms|age|\d+))*(\.\w+)?$/i;
   const acts = to => {
-    let s; try { to = new URL(to); s = decodeURIComponent(to.pathname + to.search); } catch { return true; }
+    let s; try { to = new URL(to); s = decodeURIComponent(to.pathname + to.search).replace(/^\/pin\/\d+-(?=\w)/, '/'); } catch { return true; }
     return s.split(/[/?&=;]/).some(x => ACTS.test(x)) || /[?&;](\w*token|csrf\w*|nonce|_wpnonce|do|action|act)=/i.test(s) && !/[?&;](do|action|act)=(view|show|media|dlattach|gallery|photo|image)/i.test(s);
   };
   // addresses inside a home network are not for a page to name
@@ -680,7 +727,71 @@
     return out.slice(0, 2);
   };
   const AGE = /age[-_ ]?(gate|verif|check|confirm|disclaimer)|(must be|are you|i am|i'm|over|under) (over |at least |under )?(18|21)/i;
-  const asksAge = doc => [...doc.querySelectorAll('dialog,[role="dialog"],form,[id*="age" i],[class*="age-" i],[class*="gate" i],[class*="modal" i],[class*="overlay" i],[class*="popup" i]')].some(e => AGE.test(e.id + ' ' + e.className + ' ' + e.textContent.slice(0, 600)));
+  const GATES = 'dialog,[role="dialog"],form,[id*="age" i],[class*="age-" i],[class*="gate" i],[class*="modal" i],[class*="overlay" i],[class*="popup" i]';
+  const asksAge = doc => [...doc.querySelectorAll(GATES)].some(e => AGE.test(e.id + ' ' + e.className + ' ' + e.textContent.slice(0, 600)));
+  // ---- the words on a post's own page: its title, description, tags and whether the site marks it as adult
+  // left alone: menus, side columns, comments and the cards of other posts
+  const BESIDE = 'nav,aside,footer,form,[role="navigation"],[role="complementary"],[class*="related" i],[class*="recommend" i],[class*="similar" i],[class*="suggest" i],[class*="comment" i],[class*="sidebar" i],[class*="popular" i],[class*="trending" i],[class*="menu" i],[class*="footer" i],[id*="related" i],[id*="recommend" i],[id*="comment" i],[id*="sidebar" i],[id*="footer" i],[id*="menu" i]';
+  const tagLinks = () => TAGGED + ',a[href*="/category/" i],a[href*="/categories/" i],[class*="categor" i] a,[class*="keyword" i] a,a[href*="/search/" i],a[href*="?q=" i],a[href*="query=" i]';
+  const metas = (doc, q) => [...doc.querySelectorAll(q)].map(m => m.content.trim()).filter(Boolean);
+  const NAMED = 'meta[name="description" i],meta[property="og:description"],meta[name="keywords" i]';
+  let same0 = ['', null]; // what every page of this site says, going by the list: no sign of what one post shows
+  const sameHere = () => {
+    if (same0[0] !== location.href) { const rows = new Map(); for (const a of document.querySelectorAll(tagLinks())) { const p = a.parentElement?.closest('ul,ol,div,p,section') || a; if (!rows.has(p)) rows.set(p, []); rows.get(p).push(tidyTag(a.textContent)); } const one = t => (t || '').replace(/\s+/g, ' ').trim(); same0 = [location.href, { named: new Set([...document.title.split(/\s+[|–—·»:-]+\s+/), ...metas(document, 'meta[property="og:title"]'), ...[...document.querySelectorAll('h1')].slice(0, 2).map(e => e.textContent)].map(one)), said: new Set(metas(document, NAMED)), keys: new Set(metas(document, 'meta[name="keywords" i]').flatMap(t => t.split(',')).map(t => t.trim().toLowerCase())), rows: new Set([...rows.values()].filter(x => x.length > 4).map(x => x.join('|'))) }]; }
+    return same0[1];
+  };
+  const tidyTag = t => t.replace(/\s+/g, ' ').trim().replace(/^[#?+\s]+/, '').replace(/\s*\(\s*[\d.,]+\s*[km]?\s*\)$/i, '');
+  const wordsIn = (doc, base, text) => {
+    if (asksAge(doc) && (stopSign() || !asksAge(document))) return null; // an age question that is not answered yet on the page in front
+    const core = doc.querySelector('h1') || doc.querySelector('main img,article img,video,#image,#img'), own = shapeOf(base), here0 = sameHere(), site = siteOf(base), at = base.split('#')[0];
+    const full = v => { try { return new URL(v, base).href; } catch { return ''; } };
+    const beside = e => {
+      for (let a = e; a && a !== doc.body; a = a.parentElement) {
+        if (core && a.contains(core)) return false;
+        if (a.matches(BESIDE)) return true;
+        if (/^(ARTICLE|LI|FIGURE|DIV)$/.test(a.tagName)) for (const l of [...a.querySelectorAll('a[href]')].slice(0, 4)) if (l.querySelector('img')) { const to = full(l.getAttribute('href')).split('#')[0]; if (to && to !== at && shapeOf(to) === own) return true; } // another post's card
+      }
+      return false;
+    };
+    const tags = new Map(), put = (t, to) => { t = tidyTag(t); if (t.length > 1 && t.length < 50 && !/^[\d.,\s]+[km]?$/i.test(t) && !/^(more|all|tags?|search|edit|add( tags?)?|show more|see all|categories)$/i.test(t) && (tags.size < 60 || tags.has(t))) tags.set(t, tags.get(t) || to || ''); };
+    const rows = new Map();
+    for (const a of [...doc.querySelectorAll(tagLinks())].slice(0, 600)) { if (a.textContent.length > 60 || a.querySelector('a,img') || beside(a)) continue; const p = a.parentElement?.closest('ul,ol,div,p,section') || a; if (!rows.has(p)) rows.set(p, []); rows.get(p).push(a); }
+    for (const row of rows.values()) { if (row.length > 4 && here0.rows.has(row.map(a => tidyTag(a.textContent)).join('|'))) continue; for (const a of row) put(a.textContent, a.tagName === 'A' && a.hasAttribute('href') ? full(a.getAttribute('href')) : ''); }
+    for (const t of metas(doc, 'meta[property="article:tag"],meta[property="og:video:tag"],meta[property="video:tag"]')) for (const x of t.split(',')) put(x);
+    for (const t of metas(doc, 'meta[name="keywords" i]').flatMap(t => t.split(','))) if (!here0.keys.has(t.trim().toLowerCase())) put(t);
+    // pages that are put together by scripts: only when their data holds one list of tags, or it may be another post's
+    if (!tags.size) { const lists = new Set([...text.matchAll(/\\?"(?:tags|keywords|categories)\\?"\s*:\s*\[([^\[\]]{2,3000})\]/g)].map(m => m[1])); if (lists.size === 1) for (const [, a, b] of [...lists][0].replace(/\\"/g, '"').matchAll(/"(?:name|title|label|text)"\s*:\s*"([^"\\]{2,49})"|(?:^|,)\s*"([^"\\]{2,49})"(?=\s*(?:,|$))/g)) put(a || b); }
+    const line = t => (t || '').replace(/\s+/g, ' ').trim(), said = [];
+    for (const t of [...doc.title.split(/\s+[|–—·»:-]+\s+/), ...metas(doc, 'meta[property="og:title"]')]) if (!keyed(t).replace(/ /g, '').includes(site)) said.push(line(t));
+    for (const e of [...doc.querySelectorAll('h1')].slice(0, 2)) said.push(line(e.textContent));
+    for (const e of [...doc.querySelectorAll('[itemprop="description"],figcaption,[class*="description" i],[class*="caption" i],[id*="desc" i]')].slice(0, 12)) if (!beside(e)) { const c = e.cloneNode(true); for (const x of c.querySelectorAll('script,style,noscript')) x.remove(); said.push(line(c.textContent)); }
+    let adult = metas(doc, 'meta[name="rating" i],meta[http-equiv="rating" i],meta[http-equiv="pics-label" i]').some(t => /adult|mature|restricted|rta-5042/i.test(t)) || /"isFamilyFriendly"\s*:\s*"?false/i.test(text) || [...tags.keys()].some(t => MARKED.test(t));
+    for (const e of adult ? [] : doc.querySelectorAll('[data-rating],[nsfw],[data-nsfw="true"],[class*="nsfw" i],[class*="r18" i],[class*="over18" i],[class*="over-18" i]')) if (!e.closest('button,label,select') && (/^(e|q|explicit|questionable|r18|adult|nsfw)$/i.test(e.getAttribute('data-rating') || '') || e.hasAttribute('nsfw') || e.getAttribute('data-nsfw') === 'true' || /(^|[\s_-])(nsfw|over-?18|r18)(?=[\s_-]|$)/i.test(e.getAttribute('class') || '')) && !beside(e)) { adult = true; break; }
+    for (const e of adult ? [] : doc.querySelectorAll('span,a,b,strong,small,div,li,p,dd,td,em,i')) { if (e.childElementCount > 1 || e.textContent.length > 40) continue; const t = line(e.textContent); if ((MARKED.test(t) || /^rating\W*(explicit|questionable|e|q|mature|adult|r-?18)$/i.test(t)) && !e.closest('button,label,select') && !beside(e)) { adult = true; break; } }
+    const words = [...new Set(said.filter(t => t && !here0.named.has(t)))].join(' \n '); // a title that the list has too is the site's, not the post's
+    // the block list sees all of it, also what is cut off below and what the page only tells search engines
+    const all = [...said, ...tags.keys(), ...metas(doc, NAMED).filter(t => !here0.said.has(t)), spelt(path(base))].join('\n');
+    return { tags: [...tags.keys()], to: tags, text: words.slice(0, 1500), adult, bad: barred(all) };
+  };
+  const wordsBy = new Map(); // by the page's address; false: nothing to read there
+  const atOf = it => { if (!it.at0 || it.at0[0] !== it.link) it.at0 = [it.link, it.link ? pageOf(it) : '']; return it.at0[1]; };
+  const tell = (at, w) => {
+    if (wordsBy.size > 3000) wordsBy.delete(wordsBy.keys().next().value);
+    wordsBy.set(at, w || false); if (!w) return;
+    if (on) for (const it of items) if (atOf(it) === at && (w.adult || it.adult)) queueMicrotask(() => { if (!banned(it)) return; if (it.new1) { const k = it.new1; it.new1 = ''; for (const id of undo0?.k === k ? undo0.made : []) editBin(id, null); undoOff(); recall(); resave(all => all.filter(s => !oneSave(s, k, it.site))); } expel(it); });
+    for (const it of items) if (atOf(it) === at) { it.far = w; it.facts = it.hit = null; if (w.adult) it.adult = true; if (on && at >= 0 && (list[at] === it || list[at]?.of === it)) retag(it); }
+  };
+  const tagPage = (it, t) => {
+    try { const u = new URL(it.far?.to.get(t) || it.to?.get(t)); return u.origin === location.origin && /^https?:$/.test(u.protocol) && u.pathname !== '/' && !acts(u) && u.href.split('#')[0] !== location.href.split('#')[0] && u.href.length < 2000 ? u.href : ''; } catch { return ''; }
+  };
+  const tagLine = it0 => {
+    const it = it0.of || it0, tags = tagsOf(it).slice(0, 14); if (!tags.length) return [];
+    return [h('small', { className: 'tags' }, ...tags.map(t => { const u = tagPage(it, t), say = '#' + t.replace(/[\s_]+/g, ''); if (!u) return drawn('span', say); const b = drawn('button', say, { onclick: () => { goMark(true, true); toast('Opening ' + say, 7000); location.href = u; } }); b.setAttribute('aria-label', `Open the page for ${t} on this site`); return b; }))];
+  };
+  const retag = it => { const line = ui?.info.querySelector('.tags:not(.seen)'), now1 = tagLine(it)[0]; if (!now1) return; line ? line.replaceWith(now1) : (ui.info.querySelector('.seen') || { before: e => ui.info.append(e) }).before(now1); };
+  const tagsOf = it => it.far && !it.far.bad ? [...new Set([...(it.tags || []), ...it.far.tags])] : it.tags || [];
+  // the same question, in a page that is open in a frame and as far as it can be seen there
+  const ageShown = doc => [...doc.querySelectorAll(GATES)].some(e => AGE.test(e.id + ' ' + e.className + ' ' + e.textContent.slice(0, 600)) && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
   // every picture that a page names, and the ones it calls its own
   const picturesIn = (text, base) => {
     const doc = new DOMParser().parseFromString(text, 'text/html'), all = new Map(), main = [], on = new Map(), films = [], can = document.createElement('video');
@@ -702,7 +813,7 @@
     // pages that are put together by scripts carry the addresses in their data
     for (const [u] of text.matchAll(/https?:(?:\\?\/|\\u002f){2}(?:[^\s"'`<>()\\]|\\\/|\\u002f)+?\.(?:jpe?g|png|webp|avif|gif)(?![\w.%-])(?:\?(?:[^\s"'`<>()\\]|\\u0026)*)?/gi)) add(u.replace(/\\u002f/gi, '/').replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/&amp;/g, '&'));
     if (films.length && asksAge(doc)) films.length = 0;
-    return { all, main, on, set: setIn(doc, base), films: [...new Set(films)].filter(u => /^https?:/.test(u) && !AD_HOST.test(host(u))) };
+    return { words: wordsIn(doc, base, text), all, main, on, set: setIn(doc, base), films: [...new Set(films)].filter(u => /^https?:/.test(u) && !AD_HOST.test(host(u))) };
   };
   const arriving = new WeakSet(); // its first part is here
   const load = (u, stop) => new Promise(done => {
@@ -792,23 +903,30 @@
   KNOWN.push([/^(https?:\/\/)th(\.wallhaven\.cc(?::\d+)?)\/\w+\/(\w\w)\/(\w+)\.jpg$/, (m, it) => { const u = `${m[1]}w${m[2]}/full/${m[3]}/wallhaven-${m[4]}`, png = it.el?.closest?.('figure')?.querySelector('.png'); return [u + (png ? '.png' : '.jpg'), u + (png ? '.jpg' : '.png')]; }]); // the small copy is always a .jpg; the page marks the ones that are a .png
   let misses = 0, wrong = 0; // pages read and addresses guessed in a row for nothing: then this site's posts are left alone
   const pages = new Map(); // the last few pages read; an album's pictures all lead to one
-  const readPage = async (at, stop) => {
-    if (pages.has(at)) return pages.get(at);
+  let slowTo = 0, toldOff = 0, pace = 450; // a site that says too many pages: wait at least a minute, then go on slowly; the second time stop for good
+  const read1 = new Map(); // pages read for a search, so that opening the post doesn't load them again
+  const readPage = async (at, stop, quiet) => {
+    if (pages.has(at) || read1.has(at)) return pages.get(at) || read1.get(at);
     const a = await fetch(at, { credentials: 'same-origin', signal: stop }), type = a.headers.get('content-type') || '';
-    misses++; if (/^(401|403|429|503)$/.test(a.status)) misses = 99; // the site doesn't want this
-    if (a.redirected && /verif|captcha|challenge|blocked|denied|log-?in|sign-?in/i.test(path(a.url))) { misses = 99; return null; } // it asks for a person
+    if (!quiet) misses++;
+    if (quiet && a.status === 429 && toldOff++ < 1) { const s = +a.headers.get('retry-after') || 60; if (s < 301) { slowTo = Date.now() + Math.max(60, s) * 1000; pace = 1600; throw new Error('slower'); } }
+    if (/^(403|429|503)$/.test(a.status)) misses = 99; // the site doesn't want this
+    if (a.redirected && /log-?in|sign-?in/i.test(path(a.url))) return null; // for members: this post only
+    if (a.redirected && /verif|captcha|challenge|blocked|denied/i.test(path(a.url))) { misses = 99; return null; } // it asks for a person
     if (!a.ok || a.headers.get('content-length') > 4e6 || new URL(a.url).pathname === '/') return null;
     if (/^image\/(?!svg)/.test(type)) return { picture: a.url };
     if (!/html/.test(type)) return null;
     const text = await a.text(); await calm(); if (stop?.aborted || text.length > 4e6) return null;
+    const p = picturesIn(text, a.url); tell(at, p.words);
+    if (quiet) { if (read1.size > 60) read1.delete(read1.keys().next().value); read1.set(at, p); return p; }
     if (pages.size > 5) pages.clear();
-    const p = picturesIn(text, a.url); pages.set(at, p); return p;
+    pages.set(at, p); return p;
   };
   // the page of a post, if it may be read
   const pageOf = it => {
     let to; try { to = new URL(it.link); } catch { return ''; }
     if (to.origin !== location.origin || to.href.split('#')[0] === location.href.split('#')[0] || CLOSED.test(to.hostname)) return '';
-    return acts(to) ? '' : to.href.split('#')[0];
+    return acts(to) || chat() ? '' : to.href.split('#')[0];
   };
   // the pictures that a gallery's page lists: links to files, or thumbnails that all lead to pages of one sort, or a column of plain pictures
   const setIn = (doc, base) => {
@@ -826,7 +944,7 @@
     return best ? [...best[1].values()].slice(0, 400) : [];
   };
   const joinSet = (it, found) => {
-    if (it.set || it.of || it.kind !== 'photo' || !found?.set?.length) return;
+    if (it.set || it.of || it.kind !== 'photo' || !found?.set?.length || banned(it)) return;
     const names = [it.src, it.low, it.first].filter(Boolean).map(nameIn), same = [it.src, it.low, it.first], is = f => found.set.findIndex(s => [s.src, s.low].some(u => u && f(u)));
     let at0 = is(u => same.includes(u)); if (at0 < 0) at0 = is(u => nameIn(u) && names.includes(nameIn(u)));
     if (found.set.length < 2 && at0 >= 0) return;
@@ -834,10 +952,53 @@
     if (at0 >= 0) set[at0] = it; else set.unshift(it);
     set.forEach((s, i) => { s.set = set; s.side = i; }); if (on && list[at] === it) sides(it);
   };
+  // ---------- slides that a site draws with its own scripts, after a post is opened. The post's page is opened in a frame that isn't seen, only when the person swipes to the side
+  let plainOnes = 0; // posts looked at in a row that had one picture only: then this site isn't one with slides
+  const drawnSet = (it, at0) => new Promise(done => {
+    const f = h('iframe', { tabIndex: -1 }), names = [it.src, it.low, it.first].filter(Boolean).map(nameIn).filter(Boolean), start = new URL(at0).pathname, got = new Map();
+    f.setAttribute('sandbox', 'allow-scripts allow-same-origin'); f.setAttribute('aria-hidden', 'true'); f.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none;z-index:-1';
+    let n = 0, loaded = 0, same = 0, was = 0, waiting = 0, turns = 0, ended = false, room = null, told1 = 0;
+    const end = why => { if (ended) return; ended = true; clearInterval(t); document.removeEventListener('securitypolicyviolation', shut1); f.remove(); done({ set: got.size > 1 ? [...got.values()] : null, why }); };
+    const shut1 = e => { if (/^(frame|child|default)-src/.test(e.effectiveDirective)) end('closed'); }; // this page allows no frames
+    const addr = m => { for (const u of [m.currentSrc, m.getAttribute('src'), kept(m, LATER)]) try { const x = u && new URL(u, at0).href; if (/^https?:/.test(x) && !AD_HOST.test(host(x)) && !/\.svg$/i.test(path(x)) && !LOGO.test(path(x))) return x; } catch {} return ''; };
+    const elsewhere = m => { const a = m.closest('a[href]'); try { return !!a && !isFile(new URL(a.href, at0).pathname) && new URL(a.href, at0).pathname !== start; } catch { return true; } }; // it leads to another post
+    const look1 = d => {
+      const W = f.clientWidth, all = [...d.querySelectorAll('img')].filter(m => addr(m) && !m.closest('header,nav,footer,aside') && !elsewhere(m));
+      const first = room?.isConnected ? all.find(m => room.contains(m)) : all.find(m => names.includes(nameIn(addr(m)))) || all.find(m => m.offsetWidth > W * .5 && m.offsetHeight > 150); if (!first) return null;
+      let box = room?.isConnected ? room : first; if (box === first) // the biggest part of the page around it that holds no other posts
+      for (let p = first.parentElement; p && p !== d.body && ![...p.querySelectorAll('a[href] img')].some(elsewhere); p = p.parentElement) box = p;
+      room = box;
+      const mine = all.filter(m => box.contains(m) && (m === first || !m.offsetWidth || m.offsetWidth > first.offsetWidth * .6));
+      for (const m of mine) { const u = addr(m), k = nameIn(u) || u; if (!got.has(k) && got.size < 200) got.set(k, { src: u, low: '', link: at0 }); }
+      return { box, first };
+    };
+    const t = setInterval(() => {
+      if (!f.isConnected || !on || n++ > 90) return end();
+      let d; try { d = f.contentDocument; } catch {}
+      if (loaded && !d) return end('closed');
+      if (!d?.body || d.URL === 'about:blank' || d.readyState === 'loading') return;
+      if (d.location.pathname !== start) return end(); // it moved on to another post, or somewhere else
+      if (ageShown(d)) { got.clear(); return end('age'); }
+      if (!told1 && loaded) { told1 = 1; try { tell(at0, wordsIn(d, at0, '')); } catch {} if (banned(it)) { got.clear(); return end(); } }
+      const s = look1(d); if (!s) { if (loaded && n > loaded + 40) end(); return; }
+      if (got.size !== was) { was = got.size; same = 0; waiting = 0; return; }
+      if (++same < 5) return;
+      // one slide at a time: the site's own button brings the next
+      const next = turns < 60 && [...s.box.querySelectorAll('button,[role="button"]')].find(b => /\b(next|right|forward)\b/i.test(nameOf(b)) && !/prev|post|page/i.test(nameOf(b)) && !b.disabled && b.offsetWidth);
+      if (!next || waiting) return end();
+      waiting = 1; same = -3; turns++; next.click();
+    }, 120);
+    f.onload = () => { loaded ||= n + 1; };
+    document.addEventListener('securitypolicyviolation', shut1); f.src = at0; ui.wrap.append(f);
+  });
   // asked for by a swipe to the side
   const setOf = async it => {
     if (it.set || it.noSet) return it.set;
     const at = it.kind === 'photo' && misses < 99 && pageOf(it); if (at) try { joinSet(it, await readPage(at, new AbortController().signal)); } catch {}
+    if (at && !it.set && misses < 99 && plainOnes < 4 && !banned(it)) {
+      const r = await drawnSet(it, at); if (r.set) { plainOnes = 0; joinSet(it, r); } else if (r.why) it.kept1 = r.why; else plainOnes++;
+      if (r.why === 'closed') plainOnes = 9;
+    } else if (at && !it.set && plainOnes === 9) it.kept1 = 'closed';
     it.noSet = !it.set; return it.set;
   };
   // m: the picture as it shows now, if it shows at all
@@ -879,7 +1040,7 @@
     const same = (all, n) => n ? [...all].filter(([u, s]) => s > w * 1.2 && nameIn(u) === n).sort((x, y) => GIF.test(path(y[0])) - GIF.test(path(x[0])) || (x[1] < 1600 ? 1e5 - x[1] : x[1]) - (y[1] < 1600 ? 1e5 - y[1] : y[1])).map(x => x[0]).slice(0, 3) : [];
     if (!moves) for (const p of pages.values()) for (const u of same(p.all, name).slice(0, 1)) { const n = await better(u, true); if (n || stop.aborted) return n; }
     if (misses > 3) return null;
-    const at = pageOf(it), ask = u => readPage(u, stop), found = at && await ask(at); if (!found) return null;
+    const at = pageOf(it), ask = u => readPage(u, stop), found = at && await ask(at); if (!found || banned(it)) return null;
     joinSet(it, found);
     if (found.picture) return better(found.picture, true);
     const { all, main } = found;
@@ -2829,19 +2990,27 @@ baby gear|stroller|pram|crib`,
   const facts = it => {
     if (it.facts) return it.facts;
     if (!it.tags) gather(it);
-    const L = lexicon(), ids = new Set(), own = siteList(it), text = it.text || '', body = it.body || '', tags = it.tags || [];
+    const far = it.far ||= wordsBy.get(atOf(it)) || null; if (far?.adult) it.adult = true;
+    const L = lexicon(), ids = new Set(), own = siteList(it), text = it.text || '', body = it.body || '', tags = [...new Set([...(it.tags || []), ...(far?.tags || [])])];
     for (const t of tags) {
       const low = t.toLowerCase(), bare = low.replace(/_?\(.*\)$/, ''), k = keyed(bare), i = (own ? L[own].get(low) : undefined) ?? (k ? L.all.get(k) ?? L.joined.get(k.replace(/ /g, '')) : undefined);
       if (i !== undefined) ids.add(i);
     }
-    const lines = [text, body].map(keyed);
+    const lines = [text, body, far?.text || ''].map(keyed);
     const inside = (m, line, out) => { const w = line.split(' '); for (let a = 0; a < w.length && a < 120; a++) for (let k = '', b = a; b < w.length && b < a + 6; b++) { k += (k && ' ') + w[b]; const i = m.get(k); if (i !== undefined) out.add(i); } };
     for (const l of lines) inside(L.all, l, ids);
     // adult words stay out of the plain text, so they can only be found through f.adult
     const hide = l => { const w = l.split(' '), o = []; for (let i = 0; i < w.length;) { let n = Math.min(6, w.length - i); let known = 0; for (; n; n--) { const k = w.slice(i, i + n).join(' '); if (n > 1 && L.all.has(k)) { known = n; break; } if (L.adult.has(k) && !L.all.has(k)) break; } if (known) { o.push(...w.slice(i, i + known)); i += known; } else if (n) { o.push('|'); i += n; } else o.push(w[i++]); } return o.join(' '); };
-    const f = { ids, flat: ` ${hide(lines[0])} | ${hide(lines[1])} | ${tags.map(keyed).filter(Boolean).map(hide).join(' | ')} `, raw: [text, body, ...tags].join('\n'), adult: null };
-    if (it.adult) { f.barred = barred(f.raw + '\n' + pageWords()); if (!f.barred) { f.adult = new Set(); for (const l of [...lines, ...tags.map(keyed)]) inside(L.adult, l, f.adult); } }
+    const f = { ids, flat: ` ${lines.map(hide).join(' | ')} | ${tags.map(keyed).filter(Boolean).map(hide).join(' | ')} `, raw: [text, body, far?.text || '', ...tags].join('\n'), adult: null };
+    if (it.adult) { f.barred = !!far?.bad || barred(f.raw + '\n' + pageWords()); if (!f.barred) { f.adult = new Set(); for (const l of [...lines, ...tags.map(keyed)]) inside(L.adult, l, f.adult); } }
     return it.facts = f;
+  };
+  const banned = it0 => {
+    const it = it0?.of || it0; if (!it) return false; if (!it.tags) gather(it);
+    const far = it.far ||= wordsBy.get(atOf(it)) || null; if (far?.adult) it.adult = true; if (!it.adult) return false;
+    if (it.ai?.young) return true;
+    if (it.ban?.[0] !== far) it.ban = [far, !!far?.bad || barred([it.text, it.body, ...it.tags, far?.text, ...(far?.tags || [])].filter(Boolean).join('\n'))];
+    return it.ban[1];
   };
   // words that say something: no numbers, sizes or camera names
   const DULL = /^(img|image|images|photo|photos|picture|pictures|pic|pics|dsc|dscn|dscf|jpg|jpeg|png|gif|webp|thumb|view|full|size|next|gallery|album|untitled|file|copy)$/;
@@ -2908,7 +3077,7 @@ baby gear|stroller|pram|crib`,
     return false;
   };
   const answers = (it, q) => {
-    const f = facts(it), g = it.y !== undefined && bareOf(it) && gallery(), has = (p, loose) => holds(f, p, loose) || !!g && (p.aid === undefined || !!it.adult) && holds(g, p, loose);
+    const f = facts(it), g = it.y !== undefined && bareOf(it) && gallery(), has = (p, loose) => holds(f, p, loose) || p.aid === undefined && p.id !== undefined && aiHolds(it, p.id, loose) || !!g && (p.aid === undefined || !!it.adult) && holds(g, p, loose);
     return !(it.adult && f.barred) && (q.parts.every(p => has(p, q.loose)) || q.loose && q.whole.length && q.whole.every(k => nearly(f, k) || !!g && nearly(g, k))) && !q.not.some(p => has(p, false));
   };
   // ---- the words around a post, read once while the site still shows it
@@ -2932,7 +3101,7 @@ baby gear|stroller|pram|crib`,
         if (a === box) break;
       }
       if (box !== el && box.querySelectorAll) {
-        for (const a of box.querySelectorAll(TAGGED)) if (a.textContent.length < 60) put(a.textContent);
+        for (const a of box.querySelectorAll(TAGGED)) if (a.textContent.length < 60) { put(a.textContent); const t = a.textContent.trim().replace(/^#/, '').replace(/\s+/g, ' '); if (tags.has(t) && a.href) (it.to ||= new Map()).set(t, a.href); }
         const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
         for (let n = 0; n < 150 && size < 500 && w.nextNode(); n++) { const t = w.currentNode.data.trim(); if (!t || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(w.currentNode.parentNode.tagName)) continue; if (t.length < 24 && MARKED.test(t)) adult = true; body.push(t.slice(0, 300)); size += t.length; }
       }
@@ -2948,6 +3117,159 @@ baby gear|stroller|pram|crib`,
     while (gathered < items.length) { await calm(); const end = performance.now() + 6; while (gathered < items.length && performance.now() < end) { const it = items[gathered++]; if (!it.tags) gather(it); } await wait(16); }
     gathering = false; if (ui && !ui.find.hidden) chips();
   };
+
+  // ---------- AI tags
+  const PACK = { url: 'https://jokahindahdeck.github.io/swipe-view/ai/tags-1.bin', size: 11620038, hash: '3046da32c83dea5cd5233db7baad76d1980bfcc445b860139e947e97226a1f50' };
+  const AI_READS = 'i.imgur.com pbs.twimg.com pics.wikifeet.com imagex1.sx.cdn.live atto.scrolller.com zepto.scrolller.com'.split(' '); // picture servers, only these exact names
+  let ai = null, touched0 = 0, aiWait = 0; // ai: null while it is off or this screen is closed
+  const aiBlind = new Map(); // picture sites that don't let a page read their pictures
+  const aiSay = t => { if (ui) ui.ver.textContent = VERSION + (t ? ' · ' + t : ''); };
+  const aiGet = mine1 => new Promise((ok, no) => {
+    if (typeof GM_xmlhttpRequest !== 'function') return no('not here');
+    const q = GM_xmlhttpRequest({ method: 'GET', url: PACK.url, anonymous: true, responseType: 'arraybuffer', timeout: 600000,
+      onprogress: e => { if (ai !== mine1 || e.loaded > PACK.size) { try { q?.abort?.(); } catch {} return no('stopped'); } aiSay(`AI ${Math.round(100 * e.loaded / PACK.size)}%`); },
+      onload: a => a.status === 200 && a.response ? ok(a.response) : no('no file, ' + a.status), onerror: () => no('no connection'), ontimeout: () => no('too slow'), onabort: () => no('stopped') });
+  });
+  // only the exact file that this version was made with is ever opened or run
+  const aiOpen = async buf => {
+    if (buf.byteLength !== PACK.size || !crypto.subtle) throw crypto.subtle ? 'wrong file' : 'only on https pages';
+    const sum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map(b => b.toString(16).padStart(2, '0')).join(''); if (sum !== PACK.hash) throw 'wrong file';
+    const raw = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(), n = new DataView(raw).getUint32(0, true), say = (a, b) => new TextDecoder().decode(new Uint8Array(raw, a, b));
+    const part = {}; for (const [name, a, len] of JSON.parse(say(4, n))) part[name] = [4 + n + a, len];
+    return { code: say(...part.worker), rows: JSON.parse(say(...part.rows)), bytes: k => raw.slice(part[k][0], part[k][0] + part[k][1]) };
+  };
+  // one copy of the AI: in the background, or on the page itself where the site's rules don't allow that
+  const aiCopy = async (p, main) => {
+    let send, end = () => {};
+    if (main) { const box = {}; new Function('self', p.code)(box); send = m => box.__swipeTagger(m); }
+    else {
+      const u = URL.createObjectURL(new Blob([p.code], { type: 'text/javascript' })), w = new Worker(u), wait1 = new Map(); let n = 0;
+      const fail = e => { for (const [, f] of wait1) f({ err: String(e?.message || 'blocked') }); wait1.clear(); };
+      w.onmessage = e => { const f = wait1.get(e.data.id); wait1.delete(e.data.id); f?.(e.data); }; w.onerror = e => { e.preventDefault?.(); fail(e); };
+      send = (m, move = []) => new Promise(done => { m.id = ++n; wait1.set(n, done); w.postMessage(m, move); setTimeout(() => { if (wait1.delete(m.id)) done({ err: 'no answer' }); }, 30000); }); end = () => { w.terminate(); URL.revokeObjectURL(u); fail(); };
+    }
+    const load = { wasm: p.bytes('wasm'), model: p.bytes('model'), vectors: p.bytes('vectors'), meta: p.rows.map(x => [x[0], x[1]]) }, a = await send({ load }, [load.wasm, load.model, load.vectors]);
+    if (a.err) { end(); throw a.err; } return { send, end, busy: false };
+  };
+  const aiStart = async () => {
+    if (ai || !prefs.ai || !on) return; const me = ai = { copies: [], ms: [], best: 0, rest: 0, done: 0, main: false, ready: false };
+    try {
+      const p = await aiOpen(await aiGet(me)); if (ai !== me) return; aiSay('AI starting');
+      try { me.copies.push(await aiCopy(p)); } catch { if (ai !== me) return; while (Date.now() - touched0 < 1000 || moving || g) { await wait(200); if (ai !== me) return; } me.main = true; me.copies.push(await aiCopy(p, true)); }
+      if (ai !== me) { me.copies.forEach(c => c.end()); return; }
+      me.rows = p.rows; me.ids = p.rows.map(x => lexicon().all.get(keyed(x[3]))); for (const [i, x] of p.rows.entries()) if (x[4] && me.ids[i] !== undefined) aiGroups.set(x[4], (aiGroups.get(x[4]) || new Set()).add(me.ids[i])); me.ready = true; aiSay('AI on'); aiNext();
+      if (!me.main) aiCopy(p).then(c => { if (ai === me) { me.copies.push(c); aiNext(); } else c.end(); }).catch(() => {}); // the second one shares the queue
+    } catch (e) { if (ai !== me) return; me.why = String(e?.message || e); aiSay('AI off here'); if (at >= 0 && me.why !== 'stopped') toast(`AI tags didn’t start: ${me.why}`); }
+  };
+  const aiStop = () => { clearTimeout(aiWait); aiWait = 0; ai?.copies.forEach(c => c.end()); ai = null; aiSay(''); };
+  const aiLater = ms => { clearTimeout(aiWait); aiWait = setTimeout(aiNext, ms); };
+  const ofPost = it => it?.of || it;
+  // the post on screen, the next three, and then, when that is chosen, the rest of the list
+  const aiPick = () => {
+    const ok = it => it && it.key && it.ai === undefined && !banned(it) && aiPics(it).length;
+    if (at >= 0) for (let i = at; i < at + 4; i++) if (ok(ofPost(list[i]))) return ofPost(list[i]);
+    if (prefs.ai < 2) return null;
+    return list.map(ofPost).find(ok) || (asked ? items.find(ok) : null);
+  };
+  // the post on screen has its big picture loaded already, and that one gives the best tags. The others use their preview
+  const aiPics = it => [...new Set([at >= 0 && ofPost(list[at]) === it ? '' : it.low, it.kind === 'photo' ? it.src : it.poster, it.low])].filter(u => u && /^(https?:|data:image\/|blob:)/.test(u) && !/\.svg([?#]|$)/i.test(u) && !(aiBlind.get(host(u)) > 2));
+  const aiNext = () => {
+    if (!ai?.ready || !on) return;
+    if (document.hidden) return aiLater(3000);
+    const now1 = Date.now(), calm1 = now1 - touched0; if (now1 < ai.rest) return aiLater(ai.rest - now1);
+    if (moving || g || ai.main && calm1 < 1000) return aiLater(250);
+    const most = ai.main || ai.one || calm1 < 1500 ? 1 : 2, free1 = ai.copies.find(c => !c.busy); if (!free1 || ai.copies.filter(c => c.busy).length >= most) return;
+    const it = aiPick(); if (!it) return aiLater(1200);
+    it.ai = null; free1.busy = true; const me = ai;
+    aiTake(it, free1, me).catch(() => {}).then(() => { free1.busy = false; if (ai === me) aiLater(me.main ? 60 : 0); });
+    if (most > 1) aiNext();
+  };
+  // its pixels, small. A picture from another site is asked for without cookies, the way that site allows, or it stays unread
+  const aiPixels = async it => {
+    for (const u of aiPics(it)) {
+      const far = /^http/.test(u) && new URL(u).origin !== location.origin; let m = null;
+      if (far && aiMay(u)) { const a = await aiFar(u); if (a) m = await createImageBitmap(a).catch(() => null); }
+      else if (far && PRIVATE) continue; // the other way would tell that server which page asks
+      else { const e = new Image(); if (far) e.crossOrigin = 'anonymous'; e.decoding = 'async'; e.src = u; m = await e.decode().then(() => e, () => null); }
+      const w = m?.naturalWidth || m?.width, k = m?.naturalHeight || m?.height; if (!w) { if (far) aiBlind.set(host(u), (aiBlind.get(host(u)) || 0) + 1); continue; }
+      if (Math.min(w, k) < 100 && u !== aiPics(it).at(-1)) continue; // too small to see much
+      try { const px = await aiSquare(m, w, k), colors = aiColors(m); if (far) aiBlind.set(host(u), 0); return { px, colors }; } catch {} finally { m.close?.(); }
+    }
+    return null;
+  };
+  const aiMay = u => safeAddr(u) && (AI_READS.includes(host(u)) || !!mainOf(host(u)));
+  const aiFar = u => new Promise(done => { const q = GM_xmlhttpRequest({ method: 'GET', url: u, anonymous: true, responseType: 'blob', timeout: 20000, onprogress: e => { if (e.loaded > 8e6) { try { q?.abort?.(); } catch {} done(null); } }, onload: a => done(a.status === 200 && a.response?.size < 8e6 && /^image\/(?!svg)/.test(a.response.type || 'image/') && aiMay(a.finalUrl || u) ? a.response : null), onerror: () => done(null), ontimeout: () => done(null), onabort: () => done(null) }); });
+  // the same steps as when the cutoffs were measured: the short side to 224, then the middle
+  const aiSquare = async (m, w, k) => {
+    const N = 224, s = N / Math.min(w, k), W = Math.max(N, Math.round(w * s)), K = Math.max(N, Math.round(k * s)), b = await createImageBitmap(m, { resizeWidth: W, resizeHeight: K, resizeQuality: 'high' });
+    const c = document.createElement('canvas'); c.width = c.height = N; const d = c.getContext('2d', { willReadFrequently: true }); d.fillStyle = '#fff'; d.fillRect(0, 0, N, N); d.drawImage(b, -(W - N >> 1), -(K - N >> 1)); b.close(); return d.getImageData(0, 0, N, N).data.buffer;
+  };
+  // the main colour comes from the pixels, not from the AI: at least 60% of a small copy has to fit
+  const aiColors = m => {
+    const N = 56, c = document.createElement('canvas'); c.width = c.height = N; const d = c.getContext('2d', { willReadFrequently: true }); d.imageSmoothingQuality = 'high'; d.fillStyle = '#fff'; d.fillRect(0, 0, N, N); d.drawImage(m, 0, 0, N, N);
+    const px = d.getImageData(0, 0, N, N).data, n = {}, spread = [], hit = k => { n[k] = (n[k] || 0) + 1; };
+    for (let i = 0; i < px.length; i += 4) {
+      const r = px[i] / 255, g1 = px[i + 1] / 255, b = px[i + 2] / 255, v = Math.max(r, g1, b), q = v - Math.min(r, g1, b), s = v ? q / v : 0, h1 = !q ? 0 : 60 * (v === r ? ((g1 - b) / q + 6) % 6 : v === g1 ? (b - r) / q + 2 : (r - g1) / q + 4), on1 = (a, z) => a > z ? h1 >= a || h1 <= z : h1 >= a && h1 <= z;
+      spread.push(q); if (v < .16) hit('black'); if (v > .88 && s < .1) hit('white'); if (!(q > .12 && s > .25 && v > .2)) continue;
+      if (on1(345, 12) && s > .45) hit('red'); if (on1(70, 165)) hit('green'); if (on1(185, 255)) hit('blue'); if (on1(10, 45) && v < .62 && s > .3) hit('brown');
+      if (on1(15, 42) && v > .7 && s > .5) hit('orange'); if (on1(44, 68) && v > .6 && s > .4) hit('yellow'); if (on1(260, 300)) hit('purple'); if (on1(300, 345) || on1(350, 5) && s >= .3 && s <= .5 && v > .75) hit('pink');
+    }
+    const out = new Set(Object.keys(n).filter(k => n[k] >= .6 * N * N).map(k => 'Mostly ' + k)); if (spread.sort((a, b) => a - b)[Math.floor(.98 * spread.length)] < .024) out.add('Black and white'); return out;
+  };
+  const aiTake = async (it, copy, me) => {
+    const seen1 = await aiPixels(it); if (ai !== me || !seen1) return; const { px, colors } = seen1;
+    const a = await copy.send({ px }, [px]); if (ai !== me) return; if (a.err) { if ((me.bad = (me.bad || 0) + 1) > 3) { aiStop(); aiSay('AI off here'); } return; }
+    // a warm phone slows down: then one copy, and after that a minute's rest
+    me.ms.push(a.ms); if (me.ms.length > 6) me.ms.shift(); const now1 = me.ms.reduce((x, y) => x + y, 0) / me.ms.length; if (me.ms.length > 5) { me.best = me.best ? Math.min(me.best, now1) : now1; if (now1 > 2 * me.best) { if (me.one) me.rest = Date.now() + 60000; me.one = true; me.ms = []; } }
+    me.done++; aiRead(it, a.scores, me, colors);
+  };
+  // the tags are written down for saved posts only. A post saved before gets them too, once the AI has seen it; the page can't tell
+  const aiKeep = it => {
+    const k = it.key.slice(0, 4000), mine = s => oneSave(s, k, it.site); if (!saved.some(mine)) return; recall(); const had = saved.find(mine); if (!had) return;
+    const no = aiNamed(had.aiNo, 40).map(x => x[0]), all = [...new Set([...no, ...(it.aiNo || [])])].slice(0, 40); // another tab may have added some
+    if (PRIVATE) it.aiNo = all; if (had.aiTags && all.length === no.length) return; resave(l => l.map(s => mine(s) ? { ...s, ...aiStored(it, all) } : s));
+  };
+  // what is written with a saved post: the sure tags, the maybes, and the ones that were called wrong
+  const aiStored = (it, no = it.aiNo || []) => { const left = l => l.filter(x => !no.includes(x[0]) && !aiNot(it, x)).map(x => x[0]); return !it.ai?.sure || it.ai.young ? {} : { aiTags: left(it.ai.sure), aiMaybe: left(it.ai.may), ...(no.length ? { aiNo: no } : {}) }; };
+  const aiNamed = (l, most = 20) => (Array.isArray(l) ? l : []).filter(t => typeof t === 'string').slice(0, most).map(t => [t, lexicon().all.get(keyed(t)), '']);
+  const aiBack = it => { if (Array.isArray(it.aiTags)) { it.aiNo = aiNamed(it.aiNo, 40).map(x => x[0]); it.ai = { sure: aiNamed(it.aiTags), may: aiNamed(it.aiMaybe), young: false }; } return it; };
+  // the tags of a group rule each other out: when the site's own words name another one of it, the AI was wrong
+  let aiGroups = new Map(); const wrong0 = new Map(); // the second one: tags called wrong in this tab, by picture and site
+  const aiHolds = (it, id, loose) => { const a = it.ai; if (!a?.sure) return false; const f = facts(it), fits = x => x[1] === id && !aiNot(it, x, f); return a.sure.some(fits) || !!loose && a.may.some(fits); };
+  const blocked0 = new Map(), aiBlocked = (it, t) => { if (!it.adult || !stops()) return !!it.adult; if (!blocked0.has(t)) blocked0.set(t, barred(t)); return blocked0.get(t); };
+  const aiNot = (it, x, f = facts(it)) => aiBlocked(it, x[0]) || !!it.aiNo?.includes(x[0]) || !!x[2] && !f.ids.has(x[1]) && [...(aiGroups.get(x[2]) || [])].some(i => i !== x[1] && f.ids.has(i));
+  const aiNames = it => { if (!it.ai?.sure || it.ai.young) return []; const groups = new Set(); return it.ai.sure.filter(x => !aiNot(it, x) && !(x[2] && groups.has(x[2])) && (groups.add(x[2]), true)).map(x => x[0]).slice(0, 6); };
+  const aiWrong = (it, t) => { const no = it.aiNo = [...new Set([...(it.aiNo || []), t])].slice(0, 40); wrong0.set(it.key + ' ' + it.site, no); it.hit = null; aiKeep(it); aiShow(it); };
+  const YOUNG = { baby: 2.73, child: 3.39 }; // the levels at which the AI is trusted to have seen a small child
+  const aiRead = (it, scores, me, colors = new Set()) => {
+    const young = me.rows.some((x, i) => scores[i] >= YOUNG[x[3].toLowerCase()]), sure = [], may = [];
+    me.rows.forEach((x, i) => {
+      const one = [x[3], me.ids[i], x[4]], line = x[8] === 'pixels' ? null : x[2]; if (x[8] === 'pixels' ? !colors.has(x[3]) : !(scores[i] >= Math.min(line, x[7] ?? line))) return;
+      x[5] === 'sure' && (line === null || scores[i] >= line) ? sure.push([line === null ? -1 : scores[i] - line, one]) : may.push([line === null ? -1 : scores[i] - line, one]);
+    });
+    const best = l => l.sort((a, b) => b[0] - a[0]).slice(0, 20).map(x => x[1]);
+    it.ai = { sure: best(sure), may: best(may), young }; it.aiNo = wrong0.get(it.key + ' ' + it.site) || (PRIVATE ? aiNamed(saved.find(s => oneSave(s, it.key.slice(0, 4000), it.site))?.aiNo, 40).map(x => x[0]) : []); it.hit = null;
+    if (it.adult && young) { if (it.new1) { const k = it.new1; it.new1 = ''; for (const id of undo0?.k === k ? undo0.made : []) editBin(id, null); undoOff(); recall(); resave(all => all.filter(s => !oneSave(s, k, it.site))); } return void expel(it); }
+    aiKeep(it); // on a post that its site marks as adult, a child in the picture means it is left out, as with the words
+    if (at >= 0 && ofPost(list[at]) === it) aiShow(it);
+    maybeSoon(); if (asked && at < 0) { if (matches(it)) { if (!list.includes(it) && items.indexOf(it) < poured) { add(it); show(); } } else if (list.includes(it) && ui.reel.hidden) unlist(it); }
+  };
+  // a tap on one of these asks if it's wrong, and a second tap takes it off this post
+  const aiLine = it0 => {
+    const it = ofPost(it0), names = aiNames(it); if (!names.length) return [];
+    return [h('small', { className: 'tags seen' }, icon('eye'), ...names.map(t => { const b = drawn('button', t, { onclick: () => { if (b.dataset.sure) return aiWrong(it, t); b.dataset.sure = 1; b.dataset.t = `${t}: wrong? Tap again`; b.setAttribute('aria-label', b.dataset.t); setTimeout(() => { delete b.dataset.sure; b.dataset.t = t; b.setAttribute('aria-label', t); }, 4000); } }); return b; }))];
+  };
+  const aiShow = it => { const old = ui.info.querySelector('.seen'), now1 = aiLine(it)[0]; old ? now1 ? old.replaceWith(now1) : old.remove() : now1 && ui.info.append(now1); };
+  // what is less certain, by the AI's lower line or one wrong letter, waits behind a button
+  let maybe0 = 0;
+  const maybeSoon = () => { if (!maybe0) maybe0 = setTimeout(() => { maybe0 = 0; maybeNow(); }, 700); };
+  const maybeNow = () => {
+    if (!on || !ui) return; if (!asked || filter === 'saved') { ui.maybe.hidden = true; return; }
+    const wide1 = { ...asked, loose: true }, more1 = asked.loose ? 1 : items.filter(it => (filter === 'all' || filter === sortFor(it)) && (!shelf0 || inBin(it, shelf0)) && !banned(it) && !answers(it, { ...asked, loose: false }) && answers(it, wide1)).length;
+    ui.maybe.hidden = !more1; ui.maybe.textContent = asked.loose ? 'Hide maybes' : `Show ${more1} ${more1 === 1 ? 'maybe' : 'maybes'}`;
+  };
+  const AI_SAYS = ['off', 'the post you watch and the next three', 'every post on the page'];
+  const aiSet = n => { prefs.ai = n; savePrefs(true); aiStop(); for (const it of items) if (!it.ai) delete it.ai; if (on) { toast(`AI tags: ${AI_SAYS[n]}`); aiSay('AI ' + (n ? 'starting' : 'off')); aiStart(); } };
 
   // ---------- previews that lead to a picture host
   // Only Tampermonkey may read another site, and only the hosts that the top of this script names.
@@ -3062,8 +3384,11 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #chips button{flex:none;min-height:40px;gap:6px;padding:0 14px;border-radius:20px;background:#2b2630;color:#e8e2ec;font-weight:500}
 #chips i{font:500 13px/1 system-ui,sans-serif;opacity:.6}
 #chips button[aria-pressed=true]{background:#e8245e;color:#fff}
-#info .tags{display:none;margin-top:6px}
-#info.open .tags{display:block}
+#info .tags{display:flex;gap:6px;margin-top:8px;height:32px;flex-wrap:wrap;overflow:hidden}
+#info .seen{align-items:center;opacity:.85}#info .seen svg{flex:none;width:18px;height:18px}#info .seen span:not(:last-child)::after{content:attr(data-t) ','}
+#info.open .tags{height:auto;max-height:40vh}
+#info .tags>*{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:32px}
+#info .tags button{pointer-events:auto;padding:0 11px;border-radius:16px;background:#fff2;color:#fff;font-size:13px}
 #tabs button{flex:none;min-height:44px;gap:5px;padding:0 12px;border-radius:22px;color:#d9d2de}
 #tabs i{font:500 13px/1 system-ui,sans-serif;opacity:.65}
 #tabs button[aria-pressed=true]{background:#fff;color:#141116}
@@ -3078,6 +3403,9 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .tile span{padding:8px;font-size:13px;line-height:1.3;overflow-wrap:anywhere;max-height:100%}
 .tile>svg{position:absolute;right:6px;top:6px;width:20px;height:20px;fill:#fff;stroke:none;filter:drop-shadow(0 0 2px #000)}
 .tile .kept{right:auto;left:6px;fill:#ff3d74}
+#maybe{display:flex;margin:22px auto 0}
+#info .seen button{padding:0 11px}
+.tile .may{right:auto;left:6px;top:auto;bottom:6px}
 .tile b{position:absolute;right:6px;top:6px;padding:4px 6px;border-radius:6px;background:#000a;color:#fff;font:700 11px/1 system-ui,sans-serif;letter-spacing:.03em}
 .tile.wait img,.tile.wait video{opacity:0}
 .tile.wait::after{content:"";position:absolute;inset:0;background:#fff;opacity:.03}
@@ -3085,6 +3413,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #end{padding:26px 16px calc(34px + env(safe-area-inset-bottom,0px));text-align:center;color:#c9c1cf}
 #end>svg{width:44px;height:44px;margin:18vh auto 14px;stroke-width:1.5;color:#8d8495}
 #end h3{font:700 18px/1.3 system-ui,sans-serif;color:#fff;margin-bottom:4px}
+#hid{margin-top:22px}
 #end div{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:14px}
 #reel{position:absolute;inset:0;overflow:hidden;background:#000;touch-action:none;user-select:none}
 .card{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#000;will-change:transform}
@@ -3104,6 +3433,16 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #turn{position:absolute;top:calc(54px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);padding:5px 12px;border-radius:14px;background:#000a;font:600 14px/1.2 system-ui,sans-serif}
 #top i{flex:1}#top span{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-weight:600;text-shadow:0 1px 3px #000}
 #hud button,#hud a,#hud input{pointer-events:auto}
+#put{position:absolute;left:12px;right:80px;bottom:calc(190px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;touch-action:none}
+#put button{min-width:48px;min-height:48px;gap:7px;border-radius:24px;background:#262129e6;box-shadow:0 1px 6px #0008}
+#put span{padding-inline-end:14px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#put svg:not(:last-child){margin-inline-start:12px}
+#put button[aria-pressed=true]{background:#fff;color:#141116}
+.sym{fill:currentColor}
+#folds,#syms,#hues{display:flex;gap:8px}#folds{padding:0 10px 10px;overflow-x:auto;scrollbar-width:none;touch-action:pan-x}#folds svg{width:20px;height:20px}
+#folds button{flex:none;min-height:44px;gap:7px;padding:0 14px;border-radius:22px;background:#2b2630;color:#e8e2ec;font-weight:500}#folds span{max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#folds i{font:500 13px/1 system-ui,sans-serif;opacity:.65}#folds button[aria-pressed=true]{background:#fff;color:#141116}
+#syms,#hues{flex-wrap:wrap;margin-top:14px}#syms button,#hues button{width:48px;height:48px;border-radius:50%;background:#0003}#syms button[aria-pressed=true],#hues button[aria-pressed=true]{box-shadow:0 0 0 3px #fff}
+#older{position:absolute;left:50%;bottom:calc(120px + env(safe-area-inset-bottom,0px));transform:translateX(-50%)}
 #rail{touch-action:none;position:absolute;right:6px;bottom:calc(84px + env(safe-area-inset-bottom,0px));display:grid;gap:6px;justify-items:center}
 #rail a{line-height:1.15;text-align:center}
 #rail button,#rail a{position:relative;width:60px;min-height:58px;flex-direction:column;gap:3px;font-size:13px;filter:drop-shadow(0 1px 2px #000b)}
@@ -3141,11 +3480,13 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 #sheet label+label{border-top:1px solid #ffffff14}
 #sheet label span{min-width:0;overflow-wrap:anywhere}
 #sheet small{display:block;margin-top:2px;font-size:13px;color:#b9b0c0}
-#sheet input{appearance:none;flex:none;width:50px;height:30px;margin:0;border-radius:15px;background:#5a5161;cursor:pointer}
-#sheet input::before{content:"";display:block;width:24px;height:24px;margin:3px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0006}
+#sheet .words{display:block;width:100%;height:50px;margin:8px 0 0;padding:0 14px;border:0;border-radius:14px;background:#0004;font:500 16px/1.2 system-ui,sans-serif;color:#fff;cursor:text}
+#sheet input[type=checkbox]{appearance:none;flex:none;width:50px;height:30px;margin:0;border-radius:15px;background:#5a5161;cursor:pointer}
+#sheet input[type=checkbox]::before{content:"";display:block;width:24px;height:24px;margin:3px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0006}
 #sheet input:checked{background:#e8245e}
 #sheet input:checked::before{transform:translateX(20px)}
 @media(prefers-reduced-motion:no-preference){#sheet input::before{transition:transform .18s}}
+#sheet pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:14px 0 0;padding:12px;border-radius:12px;background:#0004;font:13px/1.5 system-ui,sans-serif;user-select:text;-webkit-user-select:text}
 #sheet .pill{width:100%;margin-top:14px;min-height:48px;border-radius:24px}
 #hint{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);width:max-content;max-width:84%;padding:10px 24px 10px 18px;border-radius:22px;background:#141116e8;pointer-events:none}
 #hint p{display:flex;align-items:center;gap:14px;min-height:46px;font-weight:600}
@@ -3160,8 +3501,9 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     up: 'M12 19V5M6 11l6-6 6 6', zoom: 'M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13zM15.5 15.500L20 20M10.5 8v5M8 10.5h5', fast: 'M4 6l7 6-7 6zM13 6l7 6-7 6z',
     side: 'M5 12h14M9 7l-5 5 5 5M15 7l5 5-5 5',
     find: 'M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13zM15.5 15.500L20 20',
-    gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5', play: 'M7 4l13 8-13 8z', hand: 'M9 11V5.500a1.500 1.500 0 0 1 3 0V11m0-1a1.500 1.500 0 0 1 3 0v1.500m0-.5a1.500 1.500 0 0 1 3 0V15a6 6 0 0 1-6 6c-3 0-4.500-1.500-6-4.500L4.500 13a1.500 1.500 0 0 1 2.500-1.500L9 14',
+    eye: 'M2.500 12C5 7.500 8.500 5.500 12 5.500s7 2 9.500 6.500c-2.500 4.500-6 6.500-9.500 6.500S5 16.500 2.500 12zM12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z', plus: 'M12 5v14M5 12h14', folder: 'M3 6h6l2 2.500h10V19H3z', gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5', play: 'M7 4l13 8-13 8z', hand: 'M9 11V5.500a1.500 1.500 0 0 1 3 0V11m0-1a1.500 1.500 0 0 1 3 0v1.500m0-.5a1.500 1.500 0 0 1 3 0V15a6 6 0 0 1-6 6c-3 0-4.500-1.500-6-4.500L4.500 13a1.500 1.500 0 0 1 2.500-1.500L9 14',
   };
+  for (const k in SYMS) ICON['f-' + k] = SYMS[k];
   // built without innerHTML, because strict sites refuse it
   // a button or switch only answers to the person, and only while it is on this screen
   const answer = f => e => { if (made.has(e) || e.isTrusted && e.currentTarget.getRootNode() === screen0) return f(e); e.preventDefault(); };
@@ -3197,14 +3539,15 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     movable(u.fab);
     u.title = h('h2'); u.tabs = h('div', { id: 'tabs' }); u.tiles = h('div', { id: 'tiles', className: prefs.big ? 'big' : '' }); u.end = h('div', { id: 'end' });
     u.reel = h('div', { id: 'reel', hidden: true, tabIndex: -1 });
-    u.grid = h('div', { id: 'grid' }, u.tiles, u.end);
+    u.maybe = h('button', { id: 'maybe', className: 'pill', hidden: true, onclick: () => { if (!asked) return; asked.loose = !asked.loose; choose(filter); maybeNow(); } }); u.grid = h('div', { id: 'grid' }, u.tiles, u.maybe, u.end);
     u.ask = h('input', { id: 'ask', type: 'text', placeholder: 'Search tags and captions', enterKeyHint: 'search', autocomplete: 'off', autocapitalize: 'off', spellcheck: false }); u.ask.setAttribute('aria-label', 'Search tags and captions');
     u.find = h('div', { id: 'find', hidden: true }, icon('find'), u.ask, iconButton('close', 'Close search', () => finder(false), { className: 'icon' })); u.chips = h('div', { id: 'chips', hidden: true });
     u.wrap = h('div', { id: 'wrap', hidden: true },
-      h('div', { id: 'bar' }, u.title, h('small', { id: 'ver', textContent: VERSION }), iconButton('find', 'Search', () => finder(ui.find.hidden), { className: 'icon' }), iconButton('gear', 'Settings', () => settings(), { className: 'icon' }), u.full = iconButton('full', 'Full screen', () => wide(), { className: 'icon' }), iconButton('close', 'Close', () => leave(), { className: 'icon' })),
-      u.find, u.chips, u.tabs, u.grid, u.reel);
+      h('div', { id: 'bar' }, u.title, u.ver = h('small', { id: 'ver', textContent: VERSION }), iconButton('find', 'Search', () => finder(ui.find.hidden), { className: 'icon' }), iconButton('gear', 'Settings', () => settings(), { className: 'icon' }), u.full = iconButton('full', 'Full screen', () => wide(), { className: 'icon' }), iconButton('close', 'Close', () => leave(), { className: 'icon' })),
+      u.find, u.chips, u.tabs, u.folds = h('div', { id: 'folds', hidden: !PRIVATE }), u.grid, u.reel);
     u.count = h('span');
-    u.turn = h('div', { id: 'turn', hidden: true });
+    u.turn = h('div', { id: 'turn', hidden: true }); u.older = h('button', { id: 'older', className: 'pill', hidden: true, textContent: 'Load older messages', onclick: () => older() }); u.undo = h('button', { id: 'undo', className: 'pill', hidden: true, textContent: 'Undo', onclick: () => undo() }); u.put = h('div', { id: 'put', hidden: true }, u.undo);
+    u.file = iconButton('folder', 'Folders', () => { if (undo0) return undoOff(); const it = list[at]; if (!it) return; recall(); undoFor(it.key.slice(0, 4000), null, it.site); }, { hidden: !PRIVATE }); u.file.append('Folders');
     u.sound = iconButton('mute', 'Turn sound on', () => { prefs.loud = loud = !loud; savePrefs(); setSound(); }, { className: 'icon' });
     u.like = iconButton('heart', 'Like on this site', () => like()); u.like.append('Like');
     u.keep = iconButton('save', 'Save', () => keep()); u.keep.append('Save');
@@ -3217,7 +3560,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     u.fail = h('div', { id: 'fail', hidden: true }); u.toast = h('div', { id: 'toast', hidden: true }); u.toast.setAttribute('role', 'status'); u.wait = h('div', { id: 'wait', hidden: true }, h('i'));
     u.hud = h('div', { id: 'hud', hidden: true }, u.info,
       h('div', { id: 'top' }, iconButton('back', 'Back to the grid', () => toGrid(), { className: 'icon' }), u.count, h('i'), u.sound, u.full1 = iconButton('full', 'Full screen', () => wide(), { className: 'icon' })),
-      u.rail = h('div', { id: 'rail' }, u.like, u.keep, u.share, u.use, u.link), u.turn, u.seek, u.busy, u.paused, u.fast, u.fail, u.wait, u.toast);
+      u.rail = h('div', { id: 'rail' }, u.like, u.keep, u.file, u.share, u.use, u.link), u.turn, u.older, u.put, u.seek, u.busy, u.paused, u.fast, u.fail, u.wait, u.toast);
     for (const e of [u.fab, u.wrap, u.hud]) e.setAttribute('popover', 'manual');
     u.wrap.setAttribute('role', 'dialog'); u.wrap.setAttribute('aria-label', 'Swipe view');
     for (const t of ['click', 'input', 'change', 'pointerdown', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'keydown']) root.addEventListener(t, real, true);
@@ -3281,15 +3624,24 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const toast = (t, ms = 3200) => { ui.toast.textContent = t; if (ui.toast.hidden) { ui.toast.hidden = false; ease(ui.toast, [{ opacity: 0, transform: 'translate(-50%,-10px)' }, { opacity: 1, transform: 'translate(-50%,0)' }], 200); } clearTimeout(toastTimer); toastTimer = setTimeout(() => { ui.toast.hidden = true; }, ms); };
 
   // ---------- the grid
-  const isSaved = it => saved.some(s => s.key === it.key.slice(0, 4000));
+  const oneSave = (s, k, site) => s.key === k && (!PRIVATE || s.site === site);
+  const isSaved = it => saved.some(s => oneSave(s, it.key.slice(0, 4000), it.site));
   const found = it => { if (!asked) return true; if (it.hit?.[0] !== asked || it.hit[1] !== asked.loose) it.hit = [asked, asked.loose, answers(it, asked)]; return it.hit[2]; };
-  const matches = it => (filter === 'all' || filter === sortFor(it)) && found(it);
+  let shelf0 = ''; // the folder that is open on the private page
+  const matches = it => (!shelf0 || inBin(it, shelf0)) && (filter === 'all' || filter === sortFor(it)) && !banned(it) && found(it);
+  // found out only now, from its own page: taken out at once, wherever it is
+  const expel = async it => {
+    const where = () => list.findIndex(o => o === it || o.of === it); let i = where(); if (!on || i < 0) return;
+    if (at >= 0 && i > at) { await calm(); i = where(); if (i < 0) return; }
+    if (at >= 0 && i > at) { for (const n of [...cards.keys()]) if (n >= i) remove(n); unlist(it); mount(at + 1); layout(); show(); return; }
+    if (at >= 0) toGrid(true);
+    unlist(it); show();
+  };
   let typing = 0;
   const search = text => {
     clearTimeout(typing); text = text.trim(); if (text === (asked?.text || '')) return;
-    asked = text ? parsed(text) : null; hunted = 0;
-    if (asked && !items.some(found) && !saved.some(found)) asked.loose = true; // nothing at all: forgive one wrong letter
-    choose(filter); chips();
+    asked = text ? parsed(text) : null; hunted = read0 = none0 = lost0 = 0; clearTimeout(seekSoon); seekSoon = 0; if (!asked) stopSeek();
+    choose(filter); chips(); maybeNow();
   };
   const finder = yes => {
     ui.find.hidden = !yes; if (yes) { ui.ask.focus(); chips(); return; }
@@ -3298,7 +3650,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // the tags that the posts here have most, to search with one tap
   const chips = () => {
     const n = new Map(); let k = 0;
-    for (const it of items) if (it.tags && !(it.adult && facts(it).barred)) { k++; for (const t of new Set(it.tags.map(t => t.replace(/_/g, ' ').toLowerCase()))) n.set(t, (n.get(t) || 0) + 1); }
+    for (const it of items) if (it.tags && !(it.adult && facts(it).barred)) { k++; for (const t of new Set([...tagsOf(it), ...aiNames(it)].map(t => t.replace(/_/g, ' ').toLowerCase()))) n.set(t, (n.get(t) || 0) + 1); }
     const top = [...n].filter(([t, c]) => c > 1 && c < k && t.length < 28 && (prefs.adult || !lexicon().adult.has(keyed(t)))).sort((a, b) => b[1] - a[1]).slice(0, 16), now = asked?.text + '|' + top;
     ui.chips.hidden = !top.length || ui.find.hidden; if (ui.chips.dataset.now === now) return; ui.chips.dataset.now = now;
     ui.chips.replaceChildren(...top.map(([t, c]) => { const b = h('button', { onclick: () => { const off = asked?.text === t; ui.ask.value = off ? '' : t; ui.ask.blur(); search(off ? '' : t); } }, t, h('i', { textContent: c })); b.setAttribute('aria-pressed', asked?.text === t); return b; }));
@@ -3322,9 +3674,10 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       b.classList.toggle('wait', !!pic || film);
       b.replaceChildren(pic ? h('img', { onload: ready, loading: 'lazy', decoding: 'async', src: pic, alt: '', onerror: e => { const s = it.kind === 'photo' ? it.src : it.poster; if (s && e.target.src !== s) e.target.src = s; else { e.target.replaceWith(words()); ready(); } } })
         : it.piece ? cutOut(it.piece) : film ? h('video', { onloadeddata: ready, onerror: ready, muted: true, playsInline: true, preload: 'none' }) : words());
+      if (asked?.loose && !answers(it, { ...asked, loose: false })) b.append(h('b', { className: 'may', textContent: 'Maybe' }));
       if (sortFor(it) === 'gif') b.append(h('b', { textContent: 'GIF' }));
       else if (it.kind !== 'photo') b.append(icon('play'));
-      if (isSaved(it)) b.append(icon('save', 'kept'));
+      if (TAB && isSaved(it)) b.append(icon('save', 'kept'));
     };
     it.redraw();
     if (it.kind === 'video' && !it.poster) lazy.observe(b);
@@ -3333,21 +3686,59 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const add = it => { list.push(it); ui.tiles.append(tile(it)); };
   const show = () => {
     if (filter !== 'saved') for (; poured < items.length; poured++) if (matches(items[poured])) add(items[poured]);
-    const hits = asked ? items.filter(found) : items, n = { photo: 0, gif: 0, video: 0 }; for (const i of hits) n[sortFor(i)]++;
+    if (asked) seekNext(900); maybeSoon();
+    if (PRIVATE) shelfRow();
+    const hits = items.filter(i => !banned(i) && (!shelf0 || inBin(i, shelf0)) && (!asked || found(i))), n = { photo: 0, gif: 0, video: 0 }; for (const i of hits) n[sortFor(i)]++;
     if (!ui.find.hidden) chips();
-    ui.title.textContent = location.hostname.replace(/^www\./, '');
-    const tabs = [['all', 'All', hits.length], ['photo', 'Photos', n.photo], ['gif', 'GIFs', n.gif], ['video', 'Videos', n.video], ['saved', 'Saved', asked ? saved.filter(found).length : saved.length]], now = filter + tabs;
+    ui.title.textContent = PRIVATE ? 'Saved' : location.hostname.replace(/^www\./, '');
+    const tabs = [['all', 'All', hits.length], ['photo', 'Photos', n.photo], ['gif', 'GIFs', n.gif], ['video', 'Videos', n.video], ...(TAB ? [['saved', 'Saved', asked ? saved.filter(found).length : saved.length]] : [])], now = filter + tabs;
     if (ui.tabs.dataset.now !== now) { ui.tabs.dataset.now = now; ui.tabs.replaceChildren(...tabs.map(([id, name, n]) => {
       const b = h('button', { onclick: () => choose(id) }, name, ...(n ? [h('i', { textContent: n })] : [])); b.setAttribute('aria-pressed', filter === id); return b;
     })); }
     if (at >= 0) ui.count.textContent = `${at + 1} of ${list.length}`;
   };
+  const shelfRow = () => {
+    const all = bins(), ok = items.filter(i => !banned(i) && (!asked || found(i)));
+    if (shelf0 && !all.some(f => f.id === shelf0)) { shelf0 = ''; queueMicrotask(() => choose(filter)); }
+    const tabs = [['', null, 'All saved', ok.length], ...all.map(f => [f.id, f, f.name || binWord(f), ok.filter(i => inBin(i, f.id)).length])], now = JSON.stringify([shelf0, tabs]);
+    if (ui.folds.dataset.now === now) return; ui.folds.dataset.now = now; const x = ui.folds.scrollLeft;
+    ui.folds.replaceChildren(...tabs.flatMap(([id, f, name, n]) => {
+      const b = h('button', { onclick: () => { shelf0 = id; choose(filter); } }, ...(f ? [badge1(f)] : []), h('span', { textContent: name }), h('i', { textContent: n })); b.setAttribute('aria-pressed', shelf0 === id);
+      return f && shelf0 === id ? [b, h('button', { textContent: 'Edit', onclick: () => binSheet(f) })] : [b];
+    }), h('button', { onclick: () => binSheet(null) }, icon('plus'), 'New folder')); ui.folds.scrollLeft = x;
+  };
+  // an open folder saves each change at once; a new one is made with its button
+  const binSheet = f0 => panel(f0 ? 'Edit folder' : 'New folder', () => {
+    const f = f0 ? { ...f0 } : { sym: 'star', hue: nextHue('star'), name: '' }, syms = h('div', { id: 'syms' }), hues = h('div', { id: 'hues' }); let sure = false;
+    const keep1 = () => { if (f0 && !editBin(f0.id, { sym: f.sym, hue: f.hue, name: f.name.trim() })) toast('This browser didn’t let me save it'); if (f0) show(); };
+    const name = h('input', { type: 'text', className: 'words', value: f.name, maxLength: 60, placeholder: 'Name', autocomplete: 'off', oninput: () => { f.name = name.value; keep1(); } }); name.setAttribute('aria-label', 'Name of the folder');
+    const draw = () => {
+      syms.replaceChildren(...Object.keys(SYMS).map(sym => { const b = h('button', { onclick: () => { f.sym = sym; draw(); keep1(); } }, badge1({ sym, hue: f.hue })); b.setAttribute('aria-label', sym); b.setAttribute('aria-pressed', f.sym === sym); return b; }));
+      hues.replaceChildren(...Object.keys(HUES).map(hue => { const b = h('button', { onclick: () => { f.hue = hue; draw(); keep1(); } }, badge1({ sym: 'circle', hue })); b.setAttribute('aria-label', hue); b.setAttribute('aria-pressed', f.hue === hue); return b; }));
+    }; draw();
+    return [name, syms, hues, f0 ? h('button', { className: 'pill', textContent: 'Delete folder', onclick: e => {
+      if (!sure) { sure = true; e.currentTarget.textContent = 'Tap again to delete it. Its posts stay in Saved'; return; }
+      if (!editBin(f0.id, null)) return toast('This browser didn’t let me save it');
+      const out = s => inBin(s, f0.id) ? sorted(s, s.folders.filter(x => x !== f0.id)) : s; resave(all => all.map(out)); items = items.map(out); shelf0 = ''; shut?.(); choose(filter);
+    } }) : h('button', { className: 'pill main', textContent: 'Make folder', onclick: () => { const id = makeBin(f.sym, f.hue, f.name.trim()); if (!id) return; shelf0 = id; shut?.(); choose(filter); } })];
+  });
   const ONLY = 'Only posts saved on this website show here, so that no website can see the others.';
   const choose = id => {
     filter = id; list = []; poured = 0; dry = 0; lazy.disconnect(); ui.tiles.replaceChildren(); empty(); ui.grid.scrollTop = 0;
-    if (id === 'saved') { for (const s of saved) if (found(s)) add(seen.get(s.key)?.key ? seen.get(s.key) : { ...s }); if (saved.length) asked && !list.length ? note(`Nothing saved here matches “${asked.text}”.`) : note(ONLY); else ui.end.replaceChildren(icon('save'), h('h3', { textContent: 'Nothing saved on this website yet' }), h('p', { textContent: 'Tap Save on a post to keep it here. ' + ONLY })); }
+    if (id === 'saved') { for (const s of saved) if (!banned(s) && found(s)) add(seen.get(s.key)?.key ? seen.get(s.key) : { ...s }); if (saved.length) asked && !list.length ? note(`Nothing saved here matches “${asked.text}”.`) : note(ONLY); else ui.end.replaceChildren(icon('save'), h('h3', { textContent: 'Nothing saved on this website yet' }), h('p', { textContent: 'Tap Save on a post to keep it here. ' + ONLY })); }
     show();
+    if (PRIVATE) { if (shelf0 && !asked && !list.length) note(filter === 'all' ? 'This folder is empty. Open a post and tap Folders to put it here.' : 'None of these in this folder.'); else if (items.length) note(asked ? told() : 'Only you can see this page’s list. It stays on this phone. To take a post out of a folder, open it here and tap Folders.'); else ui.end.replaceChildren(icon('save'), h('h3', { textContent: 'Nothing saved yet' }), h('p', { textContent: 'Tap Save on a post on any website, and it shows up here.' })); hiddenLine(); return; }
     if (id !== 'saved') { note(asked && !list.length ? told() : ''); if (nearEnd(ui.grid)) more(); }
+  };
+  const hiddenLine = () => {
+    const out = items.filter(banned); if (!out.length) return; const n = out.length, some = n === 1 ? '1 saved post is' : `${n} saved posts are`;
+    if (!stops()) { ui.end.append(h('p', { id: 'hid', textContent: `${some} hidden, because the block list can’t be read right now.` })); return; }
+    let sure = false; const one = i => i.key + ' ' + i.site, keys = new Set(out.map(one));
+    ui.end.append(h('p', { id: 'hid', textContent: `${some} hidden: ${n === 1 ? 'its' : 'their'} words are on the block list or can’t be checked.` }), h('div', {}, h('button', { className: 'pill', textContent: 'Remove', onclick: e => {
+      if (!sure) { sure = true; e.currentTarget.textContent = `Tap again to remove ${n === 1 ? 'it' : `all ${n}`} for good`; return; }
+      recall(); if (!resave(all => all.filter(s => !keys.has(one(s))))) return void (e.currentTarget.textContent = 'This browser didn’t let me change the list');
+      items = items.filter(i => !keys.has(one(i))); choose(filter);
+    } })));
   };
   const note = (t, ...buttons) => ui.end.replaceChildren(h('p', { textContent: t || `Swipe view ${VERSION}${skipped ? `. ${skipped} ad${skipped === 1 ? '' : 's'} left out` : ''}` }), ...(buttons.length ? [h('div', {}, ...buttons)] : []));
 
@@ -3416,7 +3807,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // an age, sign-in or "are you human" question is for the person, never passed by
   const ROBOT = /(verify|prove|confirm)( that)? you( a|')re (a )?human|are you (a )?(human|robot)|checking your browser|unusual traffic|too many requests/i;
   const stopSign = () => [...document.querySelectorAll('dialog[open],[role="dialog"],[class*="modal" i],[class*="overlay" i],[class*="popup" i],[class*="gate" i],form')].some(e => { if (!showing(e)) return false; const r = e.getBoundingClientRect(); if (r.width * r.height < innerWidth * innerHeight * .1) return false; const t = e.id + ' ' + e.getAttribute('class') + ' ' + e.textContent.slice(0, 600); return AGE.test(t) || ROBOT.test(t) || !!e.querySelector('input[type="password"]'); }) || [...document.querySelectorAll('iframe[src*="captcha" i],iframe[src*="challenge" i]')].some(e => showing(e) && e.offsetHeight > 60);
-  const goMark = v => store.set('go', v ? { t: Date.now(), host: location.hostname, post: at >= 0, filter } : null);
+  const goMark = (v, grid) => store.set('go', v ? { t: Date.now(), host: location.hostname, post: !grid && at >= 0, filter: grid ? 'all' : filter } : null);
   let paging = false;
   const shown1 = () => { const m = media()[0].filter(e => /^(IMG|VIDEO)$/.test(e.tagName) && large(e)); return { n: m.length, sig: m.map(e => e.src || e.poster).join(), done: m.every(e => e.tagName === 'VIDEO' || e.complete) }; };
   // Some galleries already name every picture in the page's own data and only show the first page of it. Then the rest is listed from there, without asking the site for more pages
@@ -3439,6 +3830,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     return n;
   };
   const onward = async () => {
+    if (chat()) return toast('That’s the oldest one here');
     if (paging || busy) return; const p = pager(), last = 'That’s the last one on this page';
     if (stopSign()) return toast('This site asks you something first. Close Swipe view to see it.');
     if (!p?.link && !p?.press && !p?.pick) return toast(p?.b && p.a === p.b ? 'That was the last page' : last);
@@ -3459,16 +3851,32 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (i >= 0 && at === i && list[i + 1]) step(1); else if (at < 0 && nearEnd(ui.grid)) more();
   };
   const pageButton = () => { const p = pager(); return p?.link || p?.press || p?.pick ? h('button', { className: 'pill main', textContent: p.a ? `Next page, ${p.a + 1}${p.b ? ' of ' + p.b : ''}` : 'Next page', onclick: () => onward() }) : ''; };
+  // one tap, one batch: the message list is moved to its top once, which is how the site itself is asked for more
+  const older = async () => {
+    if (busy || !on) return; const box = items.findLast(i => i.el?.isConnected)?.el || document.querySelector('ol[data-list-id="chat-messages"] li'), row = document.querySelector('li[id^="chat-messages-"]'); let s = null;
+    for (let e = box; e && e !== document.body; e = up(e)) if (e.scrollHeight > e.clientHeight + 50 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) { s = e; break; }
+    if (!s) return toast('No older messages found'); busy = true; ui.older.disabled = true; note('Loading older messages');
+    const before = items.length, top = row?.id; s.scrollTop = 0;
+    for (const t = Date.now(); on && Date.now() - t < 5000;) { await wait(250); if (document.querySelector('li[id^="chat-messages-"]')?.id !== top) { await wait(400); break; } }
+    if (row?.isConnected && s.scrollTop < 400) row.scrollIntoView(now({ block: 'start' })); // away from the top, or the site would go on loading
+    await calm(); if (on) scan(); busy = false; ui.older.disabled = false; if (!on) return;
+    const n = items.length - before; show(); finished(); ui.older.hidden = at < 0 || at < list.length - 1; if (at >= 0) sides(list[at]);
+    const say = n ? `${n} more` : document.querySelector('li[id^="chat-messages-"]')?.id === top ? 'No older messages came' : 'No pictures in those. Tap again for older ones.'; toast(say);
+    if (at < 0 && !n) note(say, h('button', { className: 'pill main', textContent: 'Load older messages', onclick: () => older() }));
+  };
   const finished = () => {
+    if (chat()) return note(asked ? told() : items.length ? 'These are the pictures in the messages on the page, newest first.' : 'No pictures in the messages on the page.', h('button', { className: 'pill main', textContent: 'Load older messages', onclick: () => older() }));
     if (!asked && beyond()) { show(); note(''); return; }
+    if (asked && (seeking || seekSoon)) return tellRead();
     const b = [], m = moreButton(), n = pageButton();
     const pill = (t, onclick, cls = 'pill') => h('button', { className: cls, textContent: t, onclick });
     if (m) b.push(pill('Load more', () => { m.click(); dry = 0; wait(600).then(more); }, 'pill main'));
     if (n) b.push(n);
+    if (asked && read0 >= MOST && misses < 99 && unread().length) b.push(pill('Keep looking', () => { read0 = none0 = lost0 = 0; seekTags(); }, 'pill main'));
     b.push(pill('Look again', () => { dry = 0; more(); })); const o = ownSearch(); if (o) b.push(o);
     note(asked ? told() : list.length ? 'That’s everything loaded on this page.' : `No ${{ photo: 'photos', gif: 'GIFs', video: 'videos' }[filter] || 'photos or videos'} found on this page.`, ...b);
   };
-  const told = () => !list.length && items.some(i => i.adult) && barred(pageWords()) ? 'Search is off on this page because of words in its title.' : !list.length && wordless() ? `No match for “${asked.text}”. The pictures on this page come without words, so there is little to search here.` : asked.parts.length && asked.parts.every(p => p.aid !== undefined) && !prefs.adult ? 'That word is on the adult list, which is off. You can turn it on in ' + (MENU ? 'the Tampermonkey menu.' : 'the settings.') : `${list.length || 'No'} ${list.length === 1 ? 'post matches' : 'posts match'} “${asked.text}”, out of ${items.length} so far.`;
+  const told = () => !list.length && items.some(i => i.adult) && barred(pageWords()) ? 'Search is off on this page because of words in its title.' : !list.length && !seeking && !seekSoon && !items.some(i => i.far) && wordless() ? `No match for “${asked.text}”. The pictures on this page come without words, so there is little to search here.` : asked.parts.length && asked.parts.every(p => p.aid !== undefined) && !prefs.adult ? 'That word is on the adult list, which is off. You can turn it on in ' + (MENU ? 'the Tampermonkey menu.' : 'the settings.') : `${list.length || 'No'} ${list.length === 1 ? 'post matches' : 'posts match'} “${asked.text}”, out of ${items.length} so far.${slowTo > Date.now() ? ' This site asked for a slower pace. The next posts follow in a minute.' : seeking || seekSoon ? ` Opening posts to read their tags: ${items.filter(i => i.far).length} read.` : ''}`;
   // the site's own search box, for looking further than this page. It is only used when the person taps the button that says so
   const ownSearch = () => {
     const q = asked?.text; if (!q || barred(q) || asked.parts.some(p => p.aid !== undefined) && !prefs.adult) return '';
@@ -3481,14 +3889,61 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       const f = box.form; f.removeAttribute('target'); f.requestSubmit();
     } });
   };
+  // ---------- reading the posts' own pages while a search runs
+  let seeking = null, seekSoon = 0, read0 = 0, none0 = 0, lost0 = 0; // pages read for this search; pages in a row without tags; pages in a row that failed
+  const MOST = 60; // pages for one search, then it asks
+  const unread = () => { const out = new Set(); for (const it of items) { const at = atOf(it); if (at && !wordsBy.has(at) && !isFile(path(at))) out.add(at); } return [...out]; };
+  const canSeek = () => on && !!asked && filter !== 'saved' && misses < 99 && lost0 < 3 && none0 < 6 && !(items.some(i => i.adult) && barred(pageWords()));
+  const stopSeek = () => { clearTimeout(seekSoon); seekSoon = 0; seeking?.abort(); };
+  const seekNext = ms => { ms = Math.max(ms, slowTo - Date.now()); if (!seeking && !seekSoon && read0 < MOST && canSeek() && unread().length) seekSoon = setTimeout(() => { seekSoon = 0; seekTags(); }, ms); };
+  const unlist = it => { const i = list.indexOf(it); if (i < 0) return; list.splice(i, 1); [...ui.tiles.children].find(b => b.it === it)?.remove(); };
+  // results fill in at the end of the grid, so nothing moves under a finger
+  const fitIn = at0 => {
+    const fresh = new Set(items.slice(0, poured)); let n = 0;
+    for (const it of fresh) if (atOf(it) === at0) { const had = list.includes(it); if (matches(it)) { if (!had) { add(it); n++; } } else if (had && ui.reel.hidden) unlist(it); }
+    show(); return n;
+  };
+  // only the words change while it reads: a button that is replaced under a finger would lose the tap
+  let line0 = null;
+  const tellRead = () => {
+    if (!on || busy || filter === 'saved') return;
+    if (line0?.isConnected && line0.of === asked) { line0.textContent = told(); return; }
+    note(told(), h('button', { className: 'pill', textContent: 'Stop', onclick: () => { stopSeek(); read0 = MOST; } }), ...[ownSearch()].filter(Boolean)); line0 = ui.end.querySelector('p'); line0.of = asked;
+  };
+  let free0 = 0; // when the next page may be asked for
+  const seekTags = async () => {
+    if (seeking || !canSeek()) return; if (slowTo > Date.now()) return seekNext(0); const all = seeking = new AbortController(), taken = new Set();
+    const one = async () => {
+      while (!all.signal.aborted && canSeek() && read0 < MOST) {
+        await calm(); const at0 = unread().find(u => !taken.has(u)); if (!at0 || all.signal.aborted) return;
+        const t0 = Date.now(), turn1 = Math.max(t0, free0); free0 = turn1 + pace; taken.add(at0); if (turn1 > t0) await wait(turn1 - t0); if (all.signal.aborted || slowTo > Date.now()) return;
+        read0++; tellRead();
+        const c = new AbortController(), end = () => c.abort(), t = setTimeout(end, 15000); all.signal.addEventListener('abort', end, { once: true });
+        let p = null, failed = false; try { p = await readPage(at0, c.signal, true); } catch { failed = true; }
+        clearTimeout(t); all.signal.removeEventListener('abort', end); if (all.signal.aborted) return;
+        if (slowTo > Date.now()) return;
+        if (!p) c.abort(); // not a page: don't load the rest of it
+        lost0 = p?.words ? 0 : lost0 + 1; if (p?.words) none0 = p.words.tags.length ? 0 : none0 + 1;
+        if (!wordsBy.has(at0)) tell(at0, null);
+        if (!on || !asked) return;
+        if (p?.words) fitIn(at0); tellRead();
+      }
+    };
+    await Promise.all([one(), one()]); const cut = all.signal.aborted; if (seeking === all) seeking = null;
+    if (!on || !asked || filter === 'saved') return; show(); if (slowTo > Date.now()) { tellRead(); return; }
+    if (!cut && !busy && (ui.reel.hidden ? nearEnd(ui.grid) : at > list.length - AHEAD && !lifted)) more(); else if (!busy) dry >= 4 ? finished() : askOn();
+  };
+  const askOn = () => note(told(), ...(read0 >= MOST || hunted > 7 ? [h('button', { className: 'pill main', textContent: 'Keep looking', onclick: () => { hunted = read0 = none0 = lost0 = 0; if (unread().length && canSeek()) seekTags(); else more(); } })] : []), ...[ownSearch()].filter(Boolean));
   // resolves at the page's next change, or after this long
   let stir = () => {};
   const change = ms => new Promise(r => { const t = setTimeout(r, ms); stir = () => { stir = () => {}; clearTimeout(t); setTimeout(r, 40); }; });
   const more = async () => {
-    if (busy || !on || filter === 'saved') return;
+    if (busy || !on || PRIVATE || filter === 'saved') return;
+    if (chat()) return finished();
+    if (asked && (seeking || seekSoon)) return tellRead(); // first the posts that are here already
     if (dry >= 4) return finished();
     // a search doesn't pull in the whole site by itself: it looks a few screens further, then asks
-    if (asked && hunted++ > 7) return note(told(), h('button', { className: 'pill main', textContent: 'Keep looking', onclick: () => { hunted = 0; more(); } }), ...[ownSearch()].filter(Boolean));
+    if (asked && (read0 >= MOST || hunted++ > 7)) return askOn();
     busy = true; note('Loading more');
     const before = items.length, s = scroller();
     const bottom = () => s.scrollTop + s.clientHeight > s.scrollHeight - 4;
@@ -3552,7 +4007,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   let bringing = 0;
   const spot = it => it?.el && it.el === lifted?.v ? it.el.closest('article,[role="article"],li') || up(it.el) : it?.el?.isConnected ? it.el : boxOn(it); // a lifted player no longer marks its place on the page
-  const bring = it => { it = it?.of || it; const e = spot(it); if (e?.isConnected) e.scrollIntoView(now({ block: 'center' })); else if (it?.y !== undefined) scrollTo(now({ top: it.y - innerHeight / 3 })); };
+  const bring = it => { if (chat()) return; it = it?.of || it; const e = spot(it); if (e?.isConnected) e.scrollIntoView(now({ block: 'center' })); else if (it?.y !== undefined) scrollTo(now({ top: it.y - innerHeight / 3 })); };
   const failed = it => {
     const v = it.el?.tagName === 'VIDEO' ? it.el : null;
     const facts = h('small', { hidden: true, textContent: `${VERSION}, ${location.hostname}, ${it.src ? it.src.slice(0, 5) : 'no address'}, ${v ? `player ${v.readyState}/${v.networkState}${v.error ? ', error ' + v.error.code : ''}` : 'no player'}` });
@@ -3584,13 +4039,13 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
         if (lifted?.v === v) v.loop = !advert(v);
         if (v.readyState > 1) { lift(v, at); ui.fail.hidden = true; }
         if (v.currentTime > 0 && !v.paused) { moved = true; if (v.currentTime > .15) snap(it); }
-        else if (!v.currentSrc && !v.src && !v.querySelector('source') && late > 500 + called * 1500 && called < 5) { called++; bring(it); if (called > 1) scroller().scrollBy(now({ top: 2 })); }
+        else if (!v.currentSrc && !v.src && !v.querySelector('source') && late > 500 + called * 1500 && called < 5) { called++; bring(it); if (called > 1 && !chat()) scroller().scrollBy(now({ top: 2 })); }
         // the site may pause it or mute it again, since it believes nobody is looking
         if (!moved || late < 8000 || lifted) start(v);
       } else {
         scan();
         const gone = !v?.isConnected || v.tagName !== 'VIDEO' && !!it.box;
-        if (gone && !moved && (!called || late > called * 1500)) { called++; bring(it); if (called > 1) (scroller()).scrollBy(now({ top: 2 })); } // the site gives it a player again once it has been on the screen for a moment
+        if (gone && !moved && (!called || late > called * 1500)) { called++; bring(it); if (called > 1 && !chat()) (scroller()).scrollBy(now({ top: 2 })); } // the site gives it a player again once it has been on the screen for a moment
         if (late > 700 && !moved && !asked) { if (!gone) bring(it); if (late > 1500) { asked = true; it.el?.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"]')?.querySelector('[data-testid="playButton"]')?.click(); } }
       }
       if (it.thumb && !moved && late > 5000 && !(v?.tagName === 'VIDEO' && v.readyState)) { clearInterval(tick); it.kind = 'photo'; it.src = it.poster; it.poster = ''; it.redraw?.(); about(it); show(); return; } // a picture after all
@@ -3658,7 +4113,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (stop.aborted || !v?.videoWidth) return;
     const W = ui.reel.clientWidth * devicePixelRatio, H = ui.reel.clientHeight * devicePixelRatio, w = v.videoWidth, src = it.src; it.full = 1;
     if (Math.min(W / w, H / v.videoHeight) < 1.6 || misses > 3) return;
-    const to = pageOf(it), found = to && await readPage(to, stop).catch(() => null); if (stop.aborted || !found?.films?.length) return;
+    const to = pageOf(it), found = to && await readPage(to, stop).catch(() => null); if (stop.aborted || !found?.films?.length || banned(it)) return;
     const name = clipName(src), poster = nameIn(it.poster), own = found.films.filter(u => u !== src && [name, poster].some(n => n && clipName(u) === n)), alone = !items.some(o => o !== it && o.link === it.link) && new Set(found.films.map(clipName)).size === 1;
     const u = bestClip(own.length ? own : alone ? found.films.filter(u => u !== src) : []); if (!u) return;
     const b = film({ src: u }); b.muted = true;
@@ -3681,7 +4136,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (i === at) waiting();
     const it = list[i], c = cards.get(i);
     if (i === at && it) { if (it.away) toast(it.away); else if (/^Tap Open post to see/.test(ui.toast.textContent)) ui.toast.hidden = true; }
-    if (!prefs.full || !it || !c || it.full || it.kind !== 'photo' && !(direct(it) && it.link)) return null;
+    if (!prefs.full || !it || !c || it.full || banned(it) || watching(it) || it.kind !== 'photo' && !(direct(it) && it.link)) return null;
     if (ask?.it === it) return ask.done;
     ask?.stop.abort();
     const stop = new AbortController(), s = stop.signal, mine = ask = { it, stop };
@@ -3716,11 +4171,50 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     })().finally(() => { clearTimeout(late); if (ask === mine) { ask = null; ui.wait.hidden = true; } });
     return mine.done;
   };
+  // ---------- a preview that leads to a video's own page: that page is shown in a frame, with only its player in sight
+  const TIME = /(^|\s)\d{1,2}:\d\d(:\d\d)?(\s|$)/, WATCHY = /(^|\/)(watch|videos?|view_video|clip)([-_./]?\w*)(\/|\.|$)/i;
+  const watching = it => {
+    if (it?.kind !== 'photo' || !it.link || it.watched) return false;
+    let to; try { to = new URL(it.link); } catch { return false; }
+    if (to.origin !== location.origin || to.href.split('#')[0] === location.href.split('#')[0] || CLOSED.test(to.hostname) || acts(to)) return false;
+    const box = it.el?.closest?.('a')?.parentElement; return WATCHY.test(to.pathname) || !!box && box.querySelectorAll('img').length < 3 && TIME.test(box.innerText || '');
+  };
+  const watchPage = (it, c) => {
+    if (c.querySelector('iframe')) return;
+    const was = it.kind, f = h('iframe', { className: 'late', allow: 'autoplay; fullscreen; encrypted-media' });
+    f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms'); // it can't open windows or take this tab elsewhere
+    let n = 0, loaded = 0, box = null, since = 0;
+    const shutOut = e => { if (/^(frame|child|default)-src/.test(e.effectiveDirective) && it.link.startsWith(e.blockedURI)) back(); }; // this page allows no frames
+    const end = () => { clearInterval(t); document.removeEventListener('securitypolicyviolation', shutOut); };
+    const back = words => { end(); f.remove(); it.watched = it.full = 1; if (was !== it.kind || it.kind === 'embed') { it.kind = 'photo'; it.src = it.poster; } if (list[at] === it) { about(it); if (words) toast(words); } };
+    f.onload = () => { loaded ||= n + 1; };
+    document.addEventListener('securitypolicyviolation', shutOut); f.src = it.link; c.append(f);
+    const t = setInterval(() => {
+      if (!f.isConnected) return end();
+      n++; let d; try { d = f.contentDocument; } catch {}
+      if (loaded && !d) return back(); // the page refuses to be framed
+      if (d?.body && d.URL !== 'about:blank' && ageShown(d)) return back('This site asks your age first. Tap Open to answer it there.');
+      const v = d && [...d.querySelectorAll('video')].sort((x, y) => y.offsetWidth * y.offsetHeight - x.offsetWidth * x.offsetHeight)[0];
+      if (!v && loaded && n > loaded + 16 || !since && n > 80) return back(); // for members, or nothing plays: the preview and Open stay
+      if (!v || d.readyState === 'loading') return;
+      if (!box?.isConnected) {
+        try { tell(atOf(it) || it.link, wordsIn(d, it.link, '')); } catch {} if (banned(it)) return back();
+        box = v.closest('#player,[class*="player" i],[id*="player" i]') || v.parentElement;
+        const s = h('style', { textContent: '[data-sv-way]{transform:none!important;filter:none!important;contain:none!important}[data-sv-box]{position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;margin:0!important;z-index:2147483646!important;background:#000!important}' }); d.head.append(s);
+        for (let e = box; e && e !== d.documentElement; e = e.parentElement) e.toggleAttribute(e === box ? 'data-sv-box' : 'data-sv-way', true);
+        reveal(f); if (it.kind === 'photo') { it.poster = it.src; it.src = it.link; it.kind = 'embed'; it.page = 1; if (list[at] === it) about(it); }
+      }
+      if (v.currentTime > 0) { since ||= Date.now(); if (Date.now() - since > 5000) end(); return; } // an age question may still come up in the first seconds
+      if (n % 6 === 1) { v.muted = true; if (v.currentSrc || v.querySelector('source')) v.play().catch(() => {}); else box.querySelector(':is(button,[role="button"],div)[class*="play" i]')?.click(); }
+    }, 150);
+  };
   const embed = (c, it) => {
     if (c.querySelector('iframe')) return;
+    if (it.page) return watchPage(it, c);
     let u = it.src;
     try { const x = new URL(u); for (const k of ['autoplay', 'mute', 'muted', 'playsinline']) x.searchParams.set(k, '1'); u = x.href; } catch {}
-    c.append(h('iframe', { src: u, allow: 'autoplay; fullscreen; encrypted-media' }));
+    const f = h('iframe', { allow: 'autoplay; fullscreen; encrypted-media' }); if (PRIVATE && !EMBED.test(u)) f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+    f.src = u; c.append(f);
   };
   const mount = i => {
     const it = list[i];
@@ -3738,7 +4232,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     const ready = it.kind === 'video' ? live && (live.readyState > 2 || paused) : it.kind === 'embed' || !c?.querySelector('img') || [...c.querySelectorAll('img')].some(m => m.complete && m.naturalWidth);
     ui.busy.hidden = !!ready || age < 400 || !ui.fail.hidden;
     if (!(++beats % 4)) showLike(it);
-    if (prefs.auto && !paused && zoom.z === base && it.kind !== 'embed') {
+    if (prefs.auto && ui.put.hidden && !paused && zoom.z === base && it.kind !== 'embed') {
       const done = live ? t < last - 1 || !live.loop && live.ended : it.kind === 'photo' && age > (base > 1 ? 15000 : 5000);
       if (done || !ui.fail.hidden && age > 14000) { if (list[at + 1]) return go(1); if (!busy && dry < 4) more(); }
     }
@@ -3802,16 +4296,44 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (list[at] === it) showLike(it);
     if (list[at] === it) toast('The site didn’t confirm the like. You may need to sign in there.');
   };
+  let kept0 = 0, undo0 = null;
+  // undo0: the post that the row is for. was: its entry before this Save; picks: folders tapped in this row; made: folders made in it
+  const undoOff = () => { clearTimeout(undo0?.t); undo0 = null; ui.put.hidden = true; ui.put.replaceChildren(ui.undo); };
+  const rowStay = () => { clearTimeout(undo0.t); if (!PRIVATE) undo0.t = setTimeout(undoOff, undo0.choosing ? 30000 : 8000); };
+  const undoFor = (k, was, site) => { undo0 = undo0?.k === k ? { ...undo0, choosing: false } : { k, was, site, picks: new Set(), made: [], t: undo0?.t }; rowStay(); binRow(); };
+  const undo = () => {
+    if (!undo0) return; const { k, was, made } = undo0; undoOff(); recall(); resave(all => was ? all.map(s => s.key === k ? was : s) : all.filter(s => s.key !== k)); for (const o of items) if (o.new1 === k) o.new1 = ''; clearTimeout(kept0); mark(ui.keep, false, 'Save');
+    for (const id of made) editBin(id, null);
+  };
+  // a website sees only what was tapped just now, never what was there before
+  const picked = id => PRIVATE ? inBin(saved.find(s => oneSave(s, undo0.k, undo0.site)), id) : undo0.picks.has(id);
+  const fileIn = id => {
+    const p = undo0; if (!p) return; recall(); const now1 = !picked(id);
+    if (PRIVATE && !saved.some(s => oneSave(s, p.k, p.site))) { keep(); if (!saved.some(s => oneSave(s, p.k, p.site))) return; }
+    now1 ? p.picks.add(id) : p.picks.delete(id);
+    const ids = s => PRIVATE ? now1 ? [...new Set([...(s.folders || []), id])] : (s.folders || []).filter(x => x !== id) : [...new Set([...(p.was?.folders || []), ...p.picks])];
+    if (!resave(all => all.map(s => oneSave(s, p.k, p.site) ? sorted(s, ids(s)) : s))) toast('This browser didn’t let me save it');
+    if (PRIVATE) for (const i of items) if (oneSave(i, p.k, p.site)) { const s = saved.find(s => oneSave(s, p.k, p.site)); if (s?.folders) i.folders = s.folders; else delete i.folders; }
+    rowStay(); binRow();
+  };
+  const binRow = () => {
+    const p = undo0; if (!p) return; ui.put.hidden = ui.undo.hidden = false;
+    if (p.choosing) { ui.put.replaceChildren(...Object.keys(SYMS).map(sym => { const f = { sym, hue: nextHue(sym) }, b = h('button', { onclick: () => { if (undo0?.k !== p.k || !undo0.choosing) return; const id = makeBin(sym, f.hue); p.choosing = undo0.choosing = false; if (id) { p.made.push(id); fileIn(id); } else { rowStay(); binRow(); } } }, badge1(f)); b.setAttribute('aria-label', `New folder, ${binWord(f)}`); return b; }), iconButton('close', 'No new folder', () => { p.choosing = false; rowStay(); binRow(); })); return; }
+    ui.put.replaceChildren(...(PRIVATE ? [] : [ui.undo]), ...bins().map(f => { const b = h('button', { onclick: () => fileIn(f.id) }, badge1(f), ...(PRIVATE ? [h('span', { textContent: f.name || binWord(f) })] : [])); b.setAttribute('aria-label', `Folder, ${f.name || binWord(f)}`); b.setAttribute('aria-pressed', picked(f.id)); return b; }), iconButton('plus', 'New folder', () => { p.choosing = true; rowStay(); binRow(); }));
+  };
   const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   const share = async () => {
     const it = list[at], url = web(it.link) || web(it.src) || location.href;
     try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') toast('Sharing is not allowed on this site. Use the Open button instead.'); }
   };
-  const keep = () => {
-    const it = list[at]; if (!it) return;
+  const keep = quiet => {
+    const it = list[at]; if (!it || banned(it)) return;
     recall();
-    const had = isSaved(it), done = resave(all => had ? all.filter(s => s.key !== it.key.slice(0, 4000)) : [{ key: it.key.slice(0, 4000), kind: it.kind, src: web(it.src), poster: web(it.poster), link: web(it.link) || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), at: Date.now() }, ...all]);
+    const was = saved.find(s => s.key === it.key.slice(0, 4000)) || null, had = isSaved(it), out = PRIVATE || TAB, k = it.key.slice(0, 4000), done = resave(all => had ? out ? all.filter(s => !oneSave(s, k, it.site)) : all.map(s => s.key === k ? { ...s, at: Date.now() } : s) : [{ key: it.key.slice(0, 4000), kind: it.kind, src: web(it.src), poster: web(it.poster), link: web(it.link) || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), ...(PRIVATE && it.folders?.length ? { folders: it.folders } : {}), ...aiStored(it), at: Date.now() }, ...all]);
+    if (done && !had) it.new1 = k;
+    if (quiet === true) return done; // from the menu: nothing changes on the screen
     if (!done) toast('This browser didn’t let me save it');
+    if (!out) { if (done) { mark(ui.keep, true, 'Saved'); clearTimeout(kept0); kept0 = setTimeout(() => mark(ui.keep, false, 'Save'), 1400); undoFor(k, was); } return pop(ui.keep); } // the same each time: the site can see this button
     mark(ui.keep, !had, had ? 'Save' : 'Saved'); pop(ui.keep); it.redraw?.();
   };
 
@@ -3829,7 +4351,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (pausedAt >= 0) ui.paused.style.transform = shift(pausedAt);
     if (lifted) lifted.v.style.transform = lifted.i === at && zoom.z > 1 ? zoomed() : shift(lifted.i);
   };
-  const dim = o => { for (const e of [ui.info, ui.rail]) { e.style.opacity = o; e.style.visibility = o > 0 ? '' : 'hidden'; } };
+  const dim = o => { for (const e of [ui.info, ui.rail, ui.put]) { e.style.opacity = o; e.style.visibility = o > 0 ? '' : 'hidden'; } };
   // where the Open button leads, and what it says
   const wayTo = it => {
     const page = u => { u = web(u); try { return u && !isFile(path(u)) && !acts(new URL(u)) ? u : ''; } catch { return ''; } };
@@ -3839,13 +4361,13 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const about = it => {
     ui.info.classList.remove('open');
-    ui.info.replaceChildren(...(it.text ? [drawn('p', it.text)] : []), drawn('small', it.link ? host(it.link).replace(/^www\./, '') : it.site), ...(it.tags?.length ? [drawn('small', it.tags.slice(0, 14).map(t => '#' + t.replace(/[\s_]+/g, '')).join(' '), { className: 'tags' })] : []));
+    ui.info.replaceChildren(...(it.text ? [drawn('p', it.text)] : []), drawn('small', it.link ? host(it.link).replace(/^www\./, '') : it.site), ...tagLine(it), ...aiLine(it));
     const [to, word] = wayTo(it); if (to) ui.link.href = to; else ui.link.removeAttribute('href'); ui.link.lastChild.textContent = word;
     ui.use.hidden = it.kind !== 'embed'; ui.sound.style.visibility = it.kind === 'video' ? '' : 'hidden';
-    mark(ui.keep, isSaved(it), isSaved(it) ? 'Saved' : 'Save');
+    clearTimeout(kept0); if (undo0 && (undo0.k !== it.key.slice(0, 4000) || PRIVATE && undo0.site !== it.site)) undoOff(); const had = (PRIVATE || TAB) && isSaved(it); mark(ui.keep, had, had ? 'Saved' : 'Save');
     ui.count.textContent = `${at + 1} of ${list.length}`; sides(it);
   };
-  const sides = it => { ui.turn.hidden = !it.set; if (it.set) ui.turn.textContent = `${it.side + 1} / ${it.set.length}`; };
+  const sides = it => { ui.older.hidden = !(at >= 0 && at >= list.length - 1 && !PRIVATE && filter !== 'saved' && chat()); ui.turn.hidden = !it.set; if (it.set) ui.turn.textContent = `${it.side + 1} / ${it.set.length}`; };
   // the post at this place becomes the current one, before the movement ends, so that it can start loading
   const enter = i => {
     stop(); if (i === pausedAt) badge(-1); at = i; shownAt = Date.now(); last = 0;
@@ -3871,7 +4393,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     // the page underneath follows a moment later, and not at all while the person swipes on quickly
     clearTimeout(bringing);
     const later = () => { if (list[at] !== it || !on) return; if (g || moving) { bringing = setTimeout(later, 160); return; } bring(it); it.noLike = 0; const fresh = scan(); quiet(); if (fresh) show(); if (at > list.length - AHEAD && dry < 4 && !(it.kind === 'video' && !direct(it))) more();
-      const i = at, next = () => { if (on && at === i && list[i] === it) sharpen(i + 1); }, own = sharpen(i); own ? own.then(next) : next(); };
+      const i = at, next = () => { if (on && at === i && list[i] === it) sharpen(i + 1); }, own = watching(it) ? void watchPage(it, cards.get(i)) : sharpen(i); own ? own.then(next) : next(); };
     bringing = setTimeout(later, 160);
   };
   // finishes a swipe: moves by 1, 0 or -1 posts from wherever the finger let go
@@ -3916,11 +4438,11 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const seek1 = async (dir, dx) => {
     const it = list[at]; turn(0, dx); if (it.set || it.noSet || dir < 0) { if (!it.set && dir > 0) toast('No more pictures in this post'); return; }
     ui.busy.hidden = false; const set = await setOf(it); await calm(); if (list[at] !== it || !on) return; ui.busy.hidden = true;
-    if (set) { sides(it); if (set[it.side + 1]) turn(1); } else toast('No more pictures in this post');
+    if (set) { sides(it); if (set[it.side + 1]) turn(1); } else toast(it.kept1 === 'age' ? 'This site asks your age first. Tap Open to answer it there.' : it.kept1 ? 'This site keeps its posts closed to me. Tap Open to see if there is more.' : 'No more pictures in this post');
   };
   const turns1 = it => it?.kind === 'photo' && (it.set || !it.noSet && misses < 99 && !!pageOf(it));
   const go = dir => { if (list[at + dir]) step(dir); else edge(); };
-  const edge = () => { if (at < list.length - 1 || filter === 'saved') return; hunted = 0; if (dry >= 4 && !busy) return onward(); toast(busy ? 'Loading more' : dry >= 4 ? 'That’s the last one on this page' : 'Loading more'); if (dry < 4) more(); };
+  const edge = () => { if (PRIVATE || at < list.length - 1 || filter === 'saved') return; if (chat()) return toast('That’s the oldest one here. Tap Load older messages for more.'); if (seeking) return toast('Still opening posts to read their tags'); hunted = 0; if (dry >= 4 && !busy) return onward(); toast(busy ? 'Loading more' : dry >= 4 ? 'That’s the last one on this page' : 'Loading more'); if (dry < 4) more(); };
   // a finger that lands during the movement catches the picture where it is
   const grab = () => {
     if (!moving) return;
@@ -3934,18 +4456,19 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   const real = e => { if (e.isTrusted || made.has(e)) return; e.stopImmediatePropagation(); e.preventDefault(); };
   const early = e => {
     if (e.target !== holder || !e.isTrusted) return;
+    if (e.type === 'touchend' && on && !guarded) first();
     if (e.type === 'touchstart') held = under(e.changedTouches[0]); else if (e.type === 'wheel') held = under(e);
-    if (e.type === 'touchstart') hinted?.();
+    touched0 = Date.now(); if (e.type === 'touchstart') hinted?.();
     const p = []; for (let n = held; n; n = n.parentElement) p.push(n);
     if (!p.length) return;
-    if (at >= 0 && [ui.reel, ui.info, ui.rail].some(b => p.includes(b))) ({ touchstart: touch, touchmove: drag, touchend: lift1, touchcancel: lift1, wheel })[e.type](e);
+    if (at >= 0 && [ui.reel, ui.info, ui.rail, ui.put].some(b => p.includes(b))) ({ touchstart: touch, touchmove: drag, touchend: lift1, touchcancel: lift1, wheel })[e.type](e);
     else if (p.some(n => n.id === 'sheet' || n.id === 'hint')) { if (/move|wheel/.test(e.type)) return; hand(p[0], new TouchEvent(e.type, { bubbles: true, cancelable: true, touches: [...e.touches], changedTouches: [...e.changedTouches] })); }
     e.stopImmediatePropagation();
   };
   // some sites open an advert at the first tap anywhere, even one on this screen. So taps are taken at the window too, and handed only to the button they were meant for
   const inward = e => {
     if (!holder || e.target !== holder || !e.isTrusted) return; // a script of the page can't press anything here
-    const tap = e.type === 'click', keys = tap && !e.detail && !e.pointerType, button = n => n?.closest?.('button,a,input,label') || null; e.stopImmediatePropagation();
+    if (e.type === 'click' && on && !guarded) first(); const tap = e.type === 'click', keys = tap && !e.detail && !e.pointerType, button = n => n?.closest?.('button,a,input,label') || null; e.stopImmediatePropagation();
     let to = keys ? screen0.activeElement || holder : e.type === 'pointerup' && downOn || under(e);
     if (e.type === 'pointerdown') downOn = to; else if (tap) { if (!keys && downOn && button(downOn) !== button(to)) to = holder; downOn = null; }
     if (to === holder) return;
@@ -4082,15 +4605,15 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   let gliding = 0;
   const glide = () => { if (at < 0) return; gliding = requestAnimationFrame(glide); if (!moving && !sliding && !ui.seek.hidden && live?.duration) ui.seek.value = 1000 * live.currentTime / live.duration; };
   const toGrid = quick => {
-    fold(); list.forEach((o, k) => { if (o.of) list[k] = o.of; }); // each post goes back to its first picture
+    undoOff(); fold(); list.forEach((o, k) => { if (o.of) list[k] = o.of; }); // each post goes back to its first picture
     const i = at; if (i >= 0) seenLast = list[i]; stop(); badge(-1); drop(); clearInterval(beat); anims.forEach(a => a.cancel()); anims = []; moving = false; g = null; dy = 0; at = -1; due = false; back(ui.hud); listen(false); listen(true, true); ui.reel.style.pointerEvents = 'none';
     ui.grid.hidden = false;
-    const gone = filter === 'saved' && list.some(i => !isSaved(i));
-    if (gone) choose('saved');
+    const gone = (PRIVATE || filter === 'saved') && list.some(i => !isSaved(i) || shelf0 && !inBin(i, shelf0));
+    if (gone) { if (PRIVATE) items = items.filter(isSaved); choose(filter); }
     else show();
     const t = ui.tiles.children[Math.min(i, list.length - 1)];
     if (t) ui.grid.scrollTop = t.offsetTop - (ui.grid.clientHeight - t.offsetHeight) / 2; t?.focus({ preventScroll: true });
-    const end = () => { if (at < 0) { ui.reel.hidden = true; empty(); } };
+    const end = () => { if (at < 0) { ui.reel.hidden = true; empty(); if (asked && filter !== 'saved') for (const it of [...list]) if (!matches(it)) unlist(it); } };
     if (quick || gone) return end();
     for (const [n, c] of cards) c.style.transform = `translate3d(0,${(n - i) * 100}%,0)`;
     ease(ui.reel, fromTile(i, true).reverse(), 220).onfinish = end;
@@ -4120,21 +4643,38 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 
   // ---------- settings
   let shut = null;
-  const settings = () => {
+  const report = () => {
+    const n = { photo: 0, gif: 0, video: 0 }, some = items.filter(i => i.key); for (const i of some) n[sortFor(i)]++;
+    const pics = some.filter(i => i.kind === 'photo'), read = [...wordsBy.values()];
+    return [`Swipe view ${VERSION} on ${PRIVATE ? 'the Saved page' : location.hostname.replace(/^www\./, '')}`,
+      `Listed: ${n.photo} photos, ${n.gif} GIFs, ${n.video} videos. Left out as adverts: ${skipped}`,
+      `Without a link to their post: ${some.filter(i => !i.link).length}. Without words: ${some.filter(i => i.tags && bareOf(i)).length}`,
+      `Full size found: ${pics.filter(i => i.full === 2).length} of ${pics.filter(i => i.full).length} looked for. Videos that failed: ${some.filter(i => i.failed).length}`,
+      `Post pages read for a search: ${read.filter(Boolean).length}, nothing to read: ${read.length - read.filter(Boolean).length}${misses > 98 ? '. The site said no' : ''}`,
+      ...(prefs.ai ? [`AI tags: ${ai?.ready ? `${ai.done} pictures looked at` : ai?.why || 'not running'}${[...aiBlind].some(x => x[1]) ? '. Picture servers it couldn’t read: ' + [...aiBlind].filter(x => x[1]).map(x => x[0]).slice(0, 5).join(', ') : ''}`] : []),
+      `Screen: ${innerWidth} by ${innerHeight}, sharpness ${Math.round(devicePixelRatio * 100) / 100}. ${/Firefox\/\d+/.exec(navigator.userAgent)?.[0] || 'Not Firefox'}`].join('\n');
+  };
+  const settings = () => panel('Settings');
+  const panel = (label, make) => {
     if (shut) return;
     const shade = h('div', { id: 'shade', onclick: () => shut?.() }), here = location.hostname;
     let y0 = 0, t0 = 0, d = 0;
     const fold = () => { shut = null; const o = getComputedStyle(shade).opacity; shade.style.pointerEvents = 'none'; ease(shade, [{ opacity: o }, { opacity: 0 }], 200).onfinish = () => { shade.remove(); sheet.remove(); }; sheet.style.transform = 'translateY(100%)'; ease(sheet, [{ transform: `translateY(${d}px)` }, { transform: 'translateY(100%)' }], 200); shade.style.opacity = 0; };
     const box = (t, more, is, set) => h('label', {}, h('span', {}, t, ...(more ? [h('small', { textContent: more })] : [])), h('input', { type: 'checkbox', checked: is, onchange: e => { if (meant !== e.target) { e.target.checked = !e.target.checked; return; } meant = null; set(e.target.checked); savePrefs(); } }));
     const sheet = h('div', { id: 'sheet' },
-      h('h3', { textContent: 'Settings' }),
+      h('h3', { textContent: label }), ...(make ? make() : [
       box('Play the next post automatically', 'After a video ends, or 5 seconds on a photo', prefs.auto, v => { prefs.auto = v; }),
       box('Look for full-size pictures', 'When a post only has a small preview, its page on the same site is read once to find the big one. Uses more data.', prefs.full, v => { prefs.full = v; if (v) { misses = 0; sharpen(at); } else ask?.stop.abort(); }),
       ...(MENU ? [] : [box('Adult words in search', 'Only on posts that the site itself marks as adult.', !!prefs.adult, adultWords)]), // a bookmark has no menu
       box('Bigger pictures in the grid', '', prefs.big, v => { prefs.big = v; ui.tiles.classList.toggle('big', v); }),
       box('Hide the pink button on ' + here.replace(/^www\./, ''), 'You can still open Swipe view from the Tampermonkey menu. The button can also be dragged anywhere.', prefs.hidden.includes(here), v => { prefs.hidden = prefs.hidden.filter(x => x !== here); if (v) prefs.hidden.push(here); }),
+      h('button', { className: 'pill', textContent: 'Report a problem', onclick: async e => {
+        const b = e.currentTarget, had = sheet.querySelector('pre');
+        if (!had) { b.before(h('pre', { textContent: report() })); b.textContent = 'Copy this'; b.scrollIntoView({ block: 'nearest' }); return; }
+        try { await navigator.clipboard.writeText(had.textContent); b.textContent = 'Copied'; } catch { b.textContent = 'Hold the text above to copy it'; }
+      } })]),
       h('button', { className: 'pill', textContent: 'Done', onclick: () => shut?.() }));
-    sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Settings');
+    sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', label);
     // pulling it down closes it
     sheet.addEventListener('touchstart', e => { y0 = sheet.scrollTop > 0 ? NaN : spotOf(e.touches[0]).y; t0 = e.timeStamp; }, { passive: true });
     sheet.addEventListener('touchmove', e => { const v = spotOf(e.touches[0]).y - y0; if (!d && !(v > 6)) return; if (e.cancelable) e.preventDefault(); d = Math.max(.1, v); sheet.style.transform = `translateY(${d}px)`; shade.style.opacity = 1 - d / sheet.offsetHeight; }, { passive: false });
@@ -4184,24 +4724,28 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (on) return;
     if (page !== location.href || !items.length) { page = location.href; items = []; seen = new Map(); known = new WeakMap(); owner = new WeakMap(); boxes = new WeakMap(); empties = new WeakSet(); stands = new Set(); turns = new Set(); skipped = 0; gathered = 0; }
     asked = null; ui.find.hidden = ui.chips.hidden = true; ui.ask.value = '';
-    recall();
+    recall(); if (PRIVATE) { items = saved.map(s => aiBack({ ...s })); }
     on = true; seenLast = null; home = scrollY; back(ui.fab); pin(); front(ui.wrap); ease(ui.wrap, [{ opacity: 0, transform: 'translateY(16px)' }, { opacity: 1, transform: 'none' }], 200);
     // Firefox's back button skips a step of the page that nobody has touched (after Next page), so then our own step waits for the first touch
     if (navigator.userActivation?.hasBeenActive !== false) guard();
     else for (const t of ['touchend', 'click', 'keydown']) addEventListener(t, first, { capture: true, passive: true });
     // on a long page the first screens show at once, and the rest follow in growing steps
     const rest = n => setTimeout(() => { if (!on) return; if (moving || g || busy) return rest(n); const got = scan(n); if (got) show(); if (got >= n) rest(n * 2); }, 30);
-    const got = scan(60); if (opened.size) learnOpened(); choose('all'); if (got >= 60) rest(120); quiet();
+    floor = ''; const got = scan(60); // while it was closed the person may have read on in both directions
+    if (chat()) items = items.map((i, n) => [i, n]).sort(([a, x], [b, y]) => (a.number || '') === (b.number || '') ? x - y : (a.number || '') < (b.number || '') ? 1 : -1).map(x => x[0]);
+    if (opened.size) learnOpened(); choose('all'); if (got >= 60) rest(120); quiet();
+    if (prefs.ai) setTimeout(aiStart, 1500);
     timer = setInterval(() => { nest(); look(); if (!busy && !moving && !g && changed) { changed = false; if (scan()) show(); } }, 1200);
     document.addEventListener('load', stirred, true);
     watch.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'poster', 'open'] });
   };
   const close = () => {
     if (!on) return;
-    if (!ui.reel.hidden) { const now0 = list[at] || seenLast, it = now0?.of || now0; toGrid(true); if (it?.el?.isConnected) it.el.scrollIntoView({ block: 'center' }); }
+    if (!ui.reel.hidden) { const now0 = list[at] || seenLast, it = now0?.of || now0; toGrid(true); if (it?.el?.isConnected && !chat()) it.el.scrollIntoView({ block: 'center' }); }
+    else if (chat()) 0; // its own place in the channel stays
     else if (seenLast?.el?.isConnected) seenLast.el.scrollIntoView(now({ block: 'center' })); // stay at the last post watched
     else scrollTo(now({ top: home }));
-    shut?.(); ask?.stop.abort(); on = false; spotY = scrollY; clearInterval(timer); watch.disconnect(); document.removeEventListener('load', stirred, true);
+    shut?.(); ask?.stop.abort(); stopSeek(); on = false; aiStop(); spotY = scrollY; clearInterval(timer); watch.disconnect(); document.removeEventListener('load', stirred, true);
     const gone = ease(ui.wrap, [{ opacity: 1 }, { opacity: 0 }], 130);
     gone.onfinish = () => { if (!on) { back(ui.wrap); offer(); } };
   };
@@ -4223,18 +4767,29 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   // ---------- the pink button: on any page with a picture or video, and back again if the site removes it
   let looks = 0;
   const offer = () => {
-    if (document.hidden || on || AUTO_OPEN) return;
+    if (document.hidden || on || AUTO_OPEN || PRIVATE && !ui) return;
     if (ui) nest();
     if (prefs.hidden.includes(location.hostname)) { if (ui) back(ui.fab); return; }
     if (ui && !ui.fab.hidden) return;
     // media inside the site's own components or style sheets: searched only a few times, since it takes longer
     const any = es => [...es].some(e => { const r = e.getBoundingClientRect(); return r.width >= MIN && r.height >= 80 && (e.tagName !== 'IFRAME' || EMBED.test(e.src)); });
-    if (any(document.querySelectorAll('img,video,iframe,shreddit-post,[style*="url("]')) || looks++ < 6 && media().some(any)) { build(); front(ui.fab); }
+    if (PRIVATE || any(document.querySelectorAll('img,video,iframe,shreddit-post,[style*="url("]')) || looks++ < 6 && media().some(any)) { build(); front(ui.fab); }
   };
   window.__swipeView = { open, close };
   try { if (MENU) GM_registerMenuCommand('Open Swipe view', () => open()); } catch {}
+  const stamp0 = () => JSON.stringify(saved.map(s => [s.key, s.at, s.folders]));
+  // a post saved on another tab shows up when this page is looked at again
+  if (PRIVATE) document.addEventListener('visibilitychange', () => { if (document.hidden || !on || at >= 0) return; const n = stamp0(); recall(); if (n === stamp0()) show(); else { items = saved.map(s => aiBack({ ...s })); const y = ui.grid.scrollTop; choose(filter); ui.grid.scrollTop = y; } });
+  if (MENU && !PRIVATE) try {
+    GM_registerMenuCommand('Save the open post', () => { if (on && at >= 0) keep(true); });
+    GM_registerMenuCommand('Open my Saved page', () => openSaved());
+  } catch {}
+  // in a tab of its own: this website must not learn the address
+  const openSaved = () => { window.open(HOMEPAGE, '_blank', 'noopener,noreferrer'); };
   let item0; const adultItem = () => { try { item0 = GM_registerMenuCommand(`Adult words in search: ${prefs.adult ? 'on' : 'off'}`, () => { adultWords(!store.get('prefs', {}).adult); adultItem(); if (on) toast(`Adult words in search are ${prefs.adult ? 'on' : 'off'}`); }, item0 === undefined ? {} : { id: item0 }); } catch {} };
   if (MENU) adultItem();
+  let item1; const aiItem = () => { try { item1 = GM_registerMenuCommand(`AI tags: ${prefs.ai ? AI_SAYS[prefs.ai] : 'off (turning on downloads ' + Math.round(PACK.size / 1e6) + ' MB once)'}`, () => { aiSet(((+store.get('prefs', {}).ai || 0) + 1) % 3); aiItem(); }, item1 === undefined ? {} : { id: item1 }); } catch {} };
+  if (MENU) aiItem();
   let resume = null;
   resume = store.get('go', null); if (resume?.host !== location.hostname || !(Math.abs(Date.now() - resume.t) < 60000)) resume = null; else store.set('go', null);
   // arriving on the next page: at its first post, if the person came from a post
@@ -4244,6 +4799,6 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const boot = f => { try { f(); } catch (e) { const d = document.createElement('div'); d.textContent = `Swipe view ${VERSION} hit a problem: ${e.message}`; d.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:2147483647;padding:12px;background:#e8245e;color:#fff;font:16px sans-serif'; d.onclick = () => d.remove(); document.documentElement.append(d); clearInterval(looking); } };
   let looking = 0;
-  if (AUTO_OPEN) boot(open);
+  if (AUTO_OPEN || PRIVATE) boot(open);
   else { setTimeout(() => boot(resume ? arrive : offer), 900); looking = setInterval(() => boot(offer), 2000); }
 })();
