@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Swipe view
 // @namespace    swipe-view
-// @version      1.11
+// @version      1.12
 // @description  Shows the photos and videos on the page you have open as a clean grid you can swipe through, without the ads.
 // @match        *://*/*
 // @noframes
@@ -36,7 +36,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '1.11';
+  const VERSION = '1.12';
   const AUTO_OPEN = false; // the bookmark copy sets this to true
   const MIN = 120;         // smaller pictures are treated as icons
   if (window.__swipeView) { window.__swipeView.open(); return; }
@@ -66,7 +66,15 @@
   const PRIVATE = MENU && location.origin + location.pathname === HOMEPAGE && window.top === window.self;
   const TAB = !MENU; // the bookmark copy keeps its list in the site's own storage and has no page of its own
   const recall = () => { saved = store.get('saved', saved).filter(ours); };
-  const resave = change => { const all = store.get('saved', null, true); if (!all) return false; const rest = all.filter(s => !ours(s)); saved = change(all.filter(ours)); if (!PRIVATE) saved = saved.slice(0, 1000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
+  const markOf = s => { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ a >>> 16, 2246822507) ^ Math.imul(b ^ b >>> 13, 3266489909); b = Math.imul(b ^ b >>> 16, 2246822507) ^ Math.imul(a ^ a >>> 13, 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
+  // kept only once there is a passcode, because only then can anything be moved to another device
+  const goneFrom = (kind, ids) => { if (!ids.length || !store.get('teach', null)) return; const all = store.get('gone', null, true); if (!all) return; const g = Array.isArray(all) ? {} : all, old = Date.now() - 180 * 864e5, now1 = Object.fromEntries(Object.entries(g[kind] || {}).filter(x => x[1] > old).slice(-5000)); for (const i of ids) now1[i] = Date.now(); store.set('gone', { ...g, [kind]: now1 }); };
+  const bare1 = ({ aiTags, aiMaybe, aiNo, ...s }) => JSON.stringify([s, aiNo || []]); // tags that the AI adds by itself are no change by the person
+  const stamped = (before, after) => {
+    const one = s => s.key + ' ' + s.site, was = new Map(before.map(s => [one(s), s])), t = Date.now(), out = after.map(s => { const w = was.get(one(s)); was.delete(one(s)); if (w === s || w && bare1(w) === bare1(s)) return s; const had = w?.folders || [], has = s.folders || [], fo = { ...s.fo }; for (const f of has) if (!had.includes(f)) fo[f] = t; for (const f of had) if (!has.includes(f)) fo[f] = -t; return { ...s, ...(Object.keys(fo).length ? { fo } : {}), ch: t }; });
+    goneFrom('saved', [...was.keys()].map(markOf)); return out;
+  };
+  const resave = change => { const all = store.get('saved', null, true); if (!all) return false; const rest = all.filter(s => !ours(s)); const before = all.filter(ours); saved = stamped(before, change(before)); if (!PRIVATE) saved = saved.slice(0, 5000); return store.set('saved', [...saved, ...rest].sort((a, b) => (b.at || 0) - (a.at || 0))); };
 
   // ---------- folders
   const SYMS = {
@@ -80,15 +88,15 @@
   const binsRaw = () => { const v = store.get('folders', null, true); return Array.isArray(v) ? v : null; };
   const bins = () => (binsRaw() || []).filter(f => f && typeof f.id === 'string').map(f => ({ id: f.id, sym: Object.hasOwn(SYMS, f.sym) ? f.sym : 'circle', hue: Object.hasOwn(HUES, f.hue) ? f.hue : 'blue', name: PRIVATE ? String(f.name || '').slice(0, 60) : '' }));
   const binWord = f => `${f.hue[0].toUpperCase()}${f.hue.slice(1)} ${f.sym}`;
-  const inBin = (it, id) => Array.isArray(it?.folders) && it.folders.includes(id);
+  const inBin = (it, id) => id[0] === ':' ? ownIn(it, id) : Array.isArray(it?.folders) && it.folders.includes(id);
   // without a colour, the one that this symbol, and then any symbol, has least
   const nextHue = sym => { const all = bins(), n = h => all.filter(f => f.hue === h && f.sym === sym).length * 100 + all.filter(f => f.hue === h).length; return Object.keys(HUES).reduce((a, b) => n(b) < n(a) ? b : a); };
   const makeBin = (sym, hue = nextHue(sym), name = '') => {
     const all = binsRaw(); if (!all) { toast('This browser didn’t let me read the folders'); return ''; } if (all.length >= FOLDERS) { toast(`${FOLDERS} folders is the most there can be`); return ''; }
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    if (store.set('folders', [...all, { id, sym, hue, name, at: Date.now() }])) return id; toast('This browser didn’t let me save it'); return '';
+    if (store.set('folders', [...all, { id, sym, hue, name, at: Date.now(), ch: Date.now() }])) return id; toast('This browser didn’t let me save it'); return '';
   };
-  const editBin = (id, to) => { const all = binsRaw(); return !!all && store.set('folders', to ? all.map(f => f?.id === id ? { ...f, ...to } : f) : all.filter(f => f?.id !== id)); };
+  const editBin = (id, to) => { const all = binsRaw(); if (all && !to) goneFrom('folders', [id]); return !!all && store.set('folders', to ? all.map(f => f?.id === id ? { ...f, ...to, ch: Date.now() } : f) : all.filter(f => f?.id !== id)); };
   const sorted = (s, ids) => { const { folders, ...rest } = s; return ids.length ? { ...rest, folders: ids } : rest; };
   // the picture of a folder: a symbol in its colour
   const badge1 = f => { const e = icon('f-' + f.sym, 'sym'); e.style.color = HUES[f.hue]; return e; };
@@ -775,11 +783,12 @@
   };
   const wordsBy = new Map(); // by the page's address; false: nothing to read there
   const atOf = it => { if (!it.at0 || it.at0[0] !== it.link) it.at0 = [it.link, it.link ? pageOf(it) : '']; return it.at0[1]; };
+  const tellSaved = it => { if (saved.some(s => oneSave(s, it.key.slice(0, 4000), it.site) && !s.adult)) { recall(); resave(all => all.map(s => oneSave(s, it.key.slice(0, 4000), it.site) ? { ...s, adult: true } : s)); } };
   const tell = (at, w) => {
     if (wordsBy.size > 3000) wordsBy.delete(wordsBy.keys().next().value);
     wordsBy.set(at, w || false); if (!w) return;
     if (on) for (const it of items) if (atOf(it) === at && (w.adult || it.adult)) queueMicrotask(() => { if (!banned(it)) return; if (it.new1) { const k = it.new1; it.new1 = ''; for (const id of undo0?.k === k ? undo0.made : []) editBin(id, null); undoOff(); recall(); resave(all => all.filter(s => !oneSave(s, k, it.site))); } expel(it); });
-    for (const it of items) if (atOf(it) === at) { it.far = w; it.facts = it.hit = null; if (w.adult) it.adult = true; if (on && at >= 0 && (list[at] === it || list[at]?.of === it)) retag(it); }
+    for (const it of items) if (atOf(it) === at) { it.far = w; it.facts = it.hit = null; if (w.adult) { it.adult = true; if (it.key) tellSaved(it); } if (on && at >= 0 && (list[at] === it || list[at]?.of === it)) retag(it); }
   };
   const tagPage = (it, t) => {
     try { const u = new URL(it.far?.to.get(t) || it.to?.get(t)); return u.origin === location.origin && /^https?:$/.test(u.protocol) && u.pathname !== '/' && !acts(u) && u.href.split('#')[0] !== location.href.split('#')[0] && u.href.length < 2000 ? u.href : ''; } catch { return ''; }
@@ -3078,7 +3087,7 @@ baby gear|stroller|pram|crib`,
   };
   const answers = (it, q) => {
     const f = facts(it), g = it.y !== undefined && bareOf(it) && gallery(), has = (p, loose) => holds(f, p, loose) || p.aid === undefined && p.id !== undefined && aiHolds(it, p.id, loose) || !!g && (p.aid === undefined || !!it.adult) && holds(g, p, loose);
-    return !(it.adult && f.barred) && (q.parts.every(p => has(p, q.loose)) || q.loose && q.whole.length && q.whole.every(k => nearly(f, k) || !!g && nearly(g, k))) && !q.not.some(p => has(p, false));
+    return !(it.adult && f.barred) && (own && ownAsked(it, q) || q.parts.every(p => has(p, q.loose)) || q.loose && q.whole.length && q.whole.every(k => nearly(f, k) || !!g && nearly(g, k))) && !q.not.some(p => has(p, false));
   };
   // ---- the words around a post, read once while the site still shows it
   const TAGGED = 'a[rel~="tag"],a[href*="/tag/" i],a[href*="/tags/" i],a[href*="/hashtag/" i],a[href*="tags=" i],[class*="tag" i] a,[class*="tag" i] button,[class*="tag" i] li,a[class*="tag" i],span[class~="tag" i],button[class~="tag" i]';
@@ -3148,7 +3157,9 @@ baby gear|stroller|pram|crib`,
       w.onmessage = e => { const f = wait1.get(e.data.id); wait1.delete(e.data.id); f?.(e.data); }; w.onerror = e => { e.preventDefault?.(); fail(e); };
       send = (m, move = []) => new Promise(done => { m.id = ++n; wait1.set(n, done); w.postMessage(m, move); setTimeout(() => { if (wait1.delete(m.id)) done({ err: 'no answer' }); }, 30000); }); end = () => { w.terminate(); URL.revokeObjectURL(u); fail(); };
     }
-    const load = { wasm: p.bytes('wasm'), model: p.bytes('model'), vectors: p.bytes('vectors'), meta: p.rows.map(x => [x[0], x[1]]) }, a = await send({ load }, [load.wasm, load.model, load.vectors]);
+    // 512 more rows, each asking for one number of the picture's own code
+    const words1 = new Float32Array(p.bytes('vectors')), D = words1.length / p.rows.length, wide = new Float32Array(words1.length + D * D); wide.set(words1); for (let i = 0; i < D; i++) wide[words1.length + i * D + i] = 1;
+    const load = { wasm: p.bytes('wasm'), model: p.bytes('model'), vectors: wide.buffer, meta: [...p.rows.map(x => [x[0], x[1]]), ...Array(D).fill([0, 1])] }, a = await send({ load }, [load.wasm, load.model, load.vectors]);
     if (a.err) { end(); throw a.err; } return { send, end, busy: false };
   };
   const aiStart = async () => {
@@ -3166,7 +3177,7 @@ baby gear|stroller|pram|crib`,
   const ofPost = it => it?.of || it;
   // the post on screen, the next three, and then, when that is chosen, the rest of the list
   const aiPick = () => {
-    const ok = it => it && it.key && it.ai === undefined && !banned(it) && aiPics(it).length;
+    const ok = it => it && it.key && (it.ai === undefined || ownWants(it)) && !banned(it) && aiPics(it).length;
     if (at >= 0) for (let i = at; i < at + 4; i++) if (ok(ofPost(list[i]))) return ofPost(list[i]);
     if (prefs.ai < 2) return null;
     return list.map(ofPost).find(ok) || (asked ? items.find(ok) : null);
@@ -3180,8 +3191,8 @@ baby gear|stroller|pram|crib`,
     if (moving || g || ai.main && calm1 < 1000) return aiLater(250);
     const most = ai.main || ai.one || calm1 < 1500 ? 1 : 2, free1 = ai.copies.find(c => !c.busy); if (!free1 || ai.copies.filter(c => c.busy).length >= most) return;
     const it = aiPick(); if (!it) return aiLater(1200);
-    it.ai = null; free1.busy = true; const me = ai;
-    aiTake(it, free1, me).catch(() => {}).then(() => { free1.busy = false; if (ai === me) aiLater(me.main ? 60 : 0); });
+    const was = it.ai; it.ai = null; it.code0 = 1; free1.busy = true; const me = ai;
+    aiTake(it, free1, me).catch(() => {}).then(() => { if (was) it.ai ||= was; free1.busy = false; if (ai === me) aiLater(me.main ? 60 : 0); });
     if (most > 1) aiNext();
   };
   // its pixels, small. A picture from another site is asked for without cookies, the way that site allows, or it stays unread
@@ -3221,7 +3232,7 @@ baby gear|stroller|pram|crib`,
     const a = await copy.send({ px }, [px]); if (ai !== me) return; if (a.err) { if ((me.bad = (me.bad || 0) + 1) > 3) { aiStop(); aiSay('AI off here'); } return; }
     // a warm phone slows down: then one copy, and after that a minute's rest
     me.ms.push(a.ms); if (me.ms.length > 6) me.ms.shift(); const now1 = me.ms.reduce((x, y) => x + y, 0) / me.ms.length; if (me.ms.length > 5) { me.best = me.best ? Math.min(me.best, now1) : now1; if (now1 > 2 * me.best) { if (me.one) me.rest = Date.now() + 60000; me.one = true; me.ms = []; } }
-    me.done++; aiRead(it, a.scores, me, colors);
+    me.done++; aiRead(it, a.scores, me, colors); if (it.ai && !it.ai.young) ownSeen(it, a.scores.subarray(me.rows.length));
   };
   // the tags are written down for saved posts only. A post saved before gets them too, once the AI has seen it; the page can't tell
   const aiKeep = it => {
@@ -3230,21 +3241,34 @@ baby gear|stroller|pram|crib`,
     if (PRIVATE) it.aiNo = all; if (had.aiTags && all.length === no.length) return; resave(l => l.map(s => mine(s) ? { ...s, ...aiStored(it, all) } : s));
   };
   // what is written with a saved post: the sure tags, the maybes, and the ones that were called wrong
-  const aiStored = (it, no = it.aiNo || []) => { const left = l => l.filter(x => !no.includes(x[0]) && !aiNot(it, x)).map(x => x[0]); return !it.ai?.sure || it.ai.young ? {} : { aiTags: left(it.ai.sure), aiMaybe: left(it.ai.may), ...(no.length ? { aiNo: no } : {}) }; };
+  const aiStored = (it, no = it.aiNo || []) => { const left = l => l.filter(x => !no.includes(x[0]) && !aiNot(it, x)).map(x => x[0]); return !it.ai?.sure || it.ai.young ? {} : { aiTags: left(it.ai.sure.filter(aiFits)), aiMaybe: left([...it.ai.sure.filter(x => !aiFits(x)), ...it.ai.may]).slice(0, 20), ...(no.length ? { aiNo: no } : {}) }; };
   const aiNamed = (l, most = 20) => (Array.isArray(l) ? l : []).filter(t => typeof t === 'string').slice(0, most).map(t => [t, lexicon().all.get(keyed(t)), '']);
-  const aiBack = it => { if (Array.isArray(it.aiTags)) { it.aiNo = aiNamed(it.aiNo, 40).map(x => x[0]); it.ai = { sure: aiNamed(it.aiTags), may: aiNamed(it.aiMaybe), young: false }; } return it; };
+  const FIELDS = new Set('key kind src poster link text site tags adult gif board folders fo aiTags aiMaybe aiNo at ch'.split(' '));
+  const aiBack = it => { for (const k of Object.keys(it)) if (!FIELDS.has(k)) delete it[k]; if (Array.isArray(it.aiTags)) { it.aiNo = aiNamed(it.aiNo, 40).map(x => x[0]); it.ai = { sure: aiNamed(it.aiTags), may: aiNamed(it.aiMaybe), young: false }; } return it; };
   // the tags of a group rule each other out: when the site's own words name another one of it, the AI was wrong
   let aiGroups = new Map(); const wrong0 = new Map(); // the second one: tags called wrong in this tab, by picture and site
-  const aiHolds = (it, id, loose) => { const a = it.ai; if (!a?.sure) return false; const f = facts(it), fits = x => x[1] === id && !aiNot(it, x, f); return a.sure.some(fits) || !!loose && a.may.some(fits); };
+  const aiHolds = (it, id, loose) => { const a = it.ai; if (!a?.sure) return false; const f = facts(it), fits = x => x[1] === id && !aiNot(it, x, f); return a.sure.some(x => fits(x) && aiFits(x)) || !!loose && (a.may.some(fits) || a.sure.some(fits)); };
   const blocked0 = new Map(), aiBlocked = (it, t) => { if (!it.adult || !stops()) return !!it.adult; if (!blocked0.has(t)) blocked0.set(t, barred(t)); return blocked0.get(t); };
   const aiNot = (it, x, f = facts(it)) => aiBlocked(it, x[0]) || !!it.aiNo?.includes(x[0]) || !!x[2] && !f.ids.has(x[1]) && [...(aiGroups.get(x[2]) || [])].some(i => i !== x[1] && f.ids.has(i));
-  const aiNames = it => { if (!it.ai?.sure || it.ai.young) return []; const groups = new Set(); return it.ai.sure.filter(x => !aiNot(it, x) && !(x[2] && groups.has(x[2])) && (groups.add(x[2]), true)).map(x => x[0]).slice(0, 6); };
-  const aiWrong = (it, t) => { const no = it.aiNo = [...new Set([...(it.aiNo || []), t])].slice(0, 40); wrong0.set(it.key + ' ' + it.site, no); it.hit = null; aiKeep(it); aiShow(it); };
+  const aiNames = it => { if (!it.ai?.sure || it.ai.young) return []; const groups = new Set(); return it.ai.sure.filter(x => aiFits(x) && !aiNot(it, x) && !(x[2] && groups.has(x[2])) && (groups.add(x[2]), true)).map(x => x[0]).slice(0, 6); };
+  const aiWrong = (it, t) => { const no = it.aiNo = [...new Set([...(it.aiNo || []), t])].slice(0, 40); wrong0.set(it.key + ' ' + it.site, no); it.hit = null; aiStrict(t); aiKeep(it); aiShow(it); };
+  const HERE1 = location.hostname.replace(/^www\./, ''), STEP = .5; // one step: half a spread above the tested line
+  let strict0 = store.get('strict', {}); if (!strict0 || typeof strict0 !== 'object' || Array.isArray(strict0)) strict0 = {};
+  const strictOf = () => !PRIVATE && MENU && Object.hasOwn(strict0, HERE1) && strict0[HERE1] || {};
+  const times = t => { const o = strictOf(); return Object.hasOwn(o, t) && +o[t] || 0; };
+  const aiFits = x => !(Math.min(3, Math.floor(times(x[0]) / 3)) * STEP > x[3]); // x[3]: how far over its line the picture was
+  const aiStrict = t => {
+    if (PRIVATE || !MENU) return; const all = store.get('strict', null, true); if (!all) return; // unreadable: leave it alone
+    const { [HERE1]: old, ...rest } = Array.isArray(all) ? {} : all, mine = old && typeof old === 'object' ? { ...old } : {};
+    if (!Object.hasOwn(mine, t) && Object.keys(mine).length > 199) return; mine[t] = Math.min(9, (+mine[t] || 0) + 1);
+    strict0 = Object.fromEntries([...Object.entries(rest).slice(-199), [HERE1, mine]]); store.set('strict', strict0);
+    if (mine[t] % 3 === 0) { for (const i of items) if (i.ai?.sure) i.hit = null; toast(`Got it. The AI is now stricter with ${t} on this site`); }
+  };
   const YOUNG = { baby: 2.73, child: 3.39 }; // the levels at which the AI is trusted to have seen a small child
   const aiRead = (it, scores, me, colors = new Set()) => {
     const young = me.rows.some((x, i) => scores[i] >= YOUNG[x[3].toLowerCase()]), sure = [], may = [];
     me.rows.forEach((x, i) => {
-      const one = [x[3], me.ids[i], x[4]], line = x[8] === 'pixels' ? null : x[2]; if (x[8] === 'pixels' ? !colors.has(x[3]) : !(scores[i] >= Math.min(line, x[7] ?? line))) return;
+      const line = x[8] === 'pixels' ? null : x[2], one = [x[3], me.ids[i], x[4], line === null ? 0 : scores[i] - line]; if (x[8] === 'pixels' ? !colors.has(x[3]) : !(scores[i] >= Math.min(line, x[7] ?? line))) return;
       x[5] === 'sure' && (line === null || scores[i] >= line) ? sure.push([line === null ? -1 : scores[i] - line, one]) : may.push([line === null ? -1 : scores[i] - line, one]);
     });
     const best = l => l.sort((a, b) => b[0] - a[0]).slice(0, 20).map(x => x[1]);
@@ -3270,6 +3294,312 @@ baby gear|stroller|pram|crib`,
   };
   const AI_SAYS = ['off', 'the post you watch and the next three', 'every post on the page'];
   const aiSet = n => { prefs.ai = n; savePrefs(true); aiStop(); for (const it of items) if (!it.ai) delete it.ai; if (on) { toast(`AI tags: ${AI_SAYS[n]}`); aiSay('AI ' + (n ? 'starting' : 'off')); aiStart(); } };
+
+  // ---------- own tags
+  // where a page could swap the browser's locks for its own, nothing is locked or taught
+  const apart = () => MENU && !!globalThis.crypto?.subtle && typeof unsafeWindow === 'object' && unsafeWindow !== window && typeof GM_info === 'object' && (['js', 'dom'].includes(GM_info?.sandboxMode) || GM_info?.injectInto === 'content');
+  const b64 = u => { let s = ''; for (const b of new Uint8Array(u)) s += String.fromCharCode(b); return btoa(s); }, un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const txt = s => new TextEncoder().encode(s), rnd = n => crypto.getRandomValues(new Uint8Array(n)), EC = { name: 'ECDH', namedCurve: 'P-256' }, ROUNDS = 600000;
+  // two key pairs make one key, used once. Both open keys and the purpose are part of it
+  const mixed = async (priv, pub, a, b, what) => {
+    const s = crypto.subtle, k = await s.importKey('raw', await s.deriveBits({ name: 'ECDH', public: pub }, priv, 256), 'HKDF', false, ['deriveKey']);
+    return s.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: new Uint8Array([...txt(`swipe-view own 1|${what}|`), ...a, ...b]) }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  };
+  const openKey = raw => crypto.subtle.importKey('raw', raw, EC, false, []);
+  // anyone with the open key can lock something, only the secret key opens it again
+  const seal = async (open, bytes, what) => {
+    const s = crypto.subtle, me = await s.generateKey(EC, false, ['deriveBits']), e = new Uint8Array(await s.exportKey('raw', me.publicKey)), iv = rnd(12);
+    return [e, iv, await s.encrypt({ name: 'AES-GCM', iv }, await mixed(me.privateKey, await openKey(open), e, open, what), bytes)].map(b64).join('.');
+  };
+  const unseal = async (priv, open, text, what) => { const [e, iv, c] = text.split('.').map(un64); return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, await mixed(priv, await openKey(e), e, open, what), c)); };
+  const selfKey = async (priv, open, what) => mixed(priv, await openKey(open), open, open, what + '|own'); // needs the secret key for locking too
+  const sealOwn = async (priv, open, bytes, what) => { const iv = rnd(12); return ['own', b64(iv), b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await selfKey(priv, open, what), bytes))].join('.'); };
+  const unsealOwn = async (priv, open, text, what) => { const [way, iv, c] = text.split('.'); if (way !== 'own') throw 0; return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(iv) }, await selfKey(priv, open, what), un64(c))); };
+  const passKey = async (pass, salt, rounds) => crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: rounds }, await crypto.subtle.importKey('raw', txt(pass.normalize('NFKC').trim().replace(/\s+/g, ' ')), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const lockUp = async (pass, pkcs8, open) => { const salt = rnd(16), iv = rnd(12); return { v: 1, open: b64(open), salt: b64(salt), rounds: ROUNDS, iv: b64(iv), key: b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: open }, await passKey(pass, salt, ROUNDS), pkcs8)) }; };
+  const lockOpen = async pass => { const t = teach(); return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(t.iv), additionalData: un64(t.open) }, await passKey(pass, un64(t.salt), Math.min(5e6, Math.max(1e5, +t.rounds))), un64(t.key))); };
+  const teach = () => { const t = store.get('teach', null); return t && t.v === 1 && t.open && t.key ? t : null; };
+  const readObj = k => { const v = store.get(k, null, true); return v === null ? null : Array.isArray(v) ? {} : v; }; // null: unreadable, so it is left alone
+  const MOSTOWN = 100, MOSTEX = 60, MOSTCODES = 2000, MOSTLOOSE = 200;
+  // own: only on the private page, only while unlocked, only in this tab's memory
+  let own = null, ownQ = Promise.resolve();
+  const oneOf = it => it.key.slice(0, 4000) + ' ' + it.site;
+  const hashOf = async it => b64((await crypto.subtle.digest('SHA-256', txt(oneOf(it)))).slice(0, 16));
+  const ownTags = () => { const o = readObj('own'); return (Array.isArray(o?.tags) ? o.tags : []).filter(f => f && typeof f.id === 'string').slice(0, MOSTOWN).map(f => ({ id: f.id, sym: Object.hasOwn(SYMS, f.sym) ? f.sym : 'circle', hue: Object.hasOwn(HUES, f.hue) ? f.hue : 'blue', ch: +f.ch || 0 })); };
+  const codeOf = part => { let m = 0; for (const v of part) m = Math.max(m, Math.abs(v)); return Int8Array.from(part, v => Math.round(v * 127 / (m || 1))); };
+  const unit = c => { let n = 0; for (const v of c) n += v * v; n = Math.sqrt(n) || 1; return Float32Array.from(c, v => v / n); };
+  // ---- picture codes of saved posts, so that own tags can be worked out later without fetching the pictures again
+  const ownSeen = (it, part) => { if (it.adult || part.length !== 512 || !teach() || !apart()) return; it.code = codeOf(part); if (isSaved(it)) ownKeep(it); if (!PRIVATE) { ownNear(); if (at >= 0 && ofPost(list[at]) === it) ownShow(it); } };
+  const ownWants = it => PRIVATE && !!own && !it.code0 && !it.adult && !own.codes.has(own.h.get(oneOf(it)));
+  const ownKeep = it => {
+    const c = it.code, t = c && !it.adult && teach(); if (!t) return;
+    ownQ = ownQ.then(async () => {
+      const k = await hashOf(it), s = await seal(un64(t.open), c, 'code ' + k), all = readObj('codes'); if (!all || !isSaved(it) || it.adult || teach()?.open !== t.open) return;
+      const loose = all.loose || {}; if (Object.keys(loose).length >= MOSTCODES) return; store.set('codes', { ...all, loose: { ...loose, [k]: s } });
+      if (own) { own.codes.set(k, unit(c)); own.h.set(oneOf(it), k); ownFresh(); }
+    }).catch(() => {});
+  };
+  const packed = (m, n) => { const out = new Uint8Array(m.size * (n + 16)); let i = 0; for (const [k, v] of m) { out.set(un64(k), i); let t = 0; for (const x of v) t = Math.max(t, Math.abs(x)); for (let j = 0; j < n; j++) out[i + 16 + j] = Math.round(v[j] * 127 / (t || 1)); i += n + 16; } return out; };
+  const unpacked = (u, n) => { const m = new Map(); for (let i = 0; i + n + 16 <= u.length; i += n + 16) m.set(b64(u.slice(i, i + 16)), unit(new Int8Array(u.slice(i + 16, i + 16 + n).buffer))); return m; };
+  const ownBoxed = o => { const s = JSON.stringify(o), u = txt(s), n = Math.ceil((u.length + 1) / 4096) * 4096, out = new Uint8Array(n).fill(32); out.set(u); return out; }; // the length says little
+  const ownUnboxed = async (o, k, none) => o[k] ? JSON.parse(new TextDecoder().decode(await unseal(own.priv, own.open, o[k], k))) : none;
+  const ownLoad = async o => { own.box = { names: {}, adult: [], on: {}, off: {}, when: {}, gone: {}, ...await ownUnboxed(o, 'box', {}) }; own.taught = await ownUnboxed(o, 'taught', []); own.raw = [o.box, o.taught]; };
+  const ownUnlock = async pass => {
+    let pkcs8; try { pkcs8 = await lockOpen(pass); } catch { return false; }
+    const t = teach(), priv = await crypto.subtle.importKey('pkcs8', pkcs8, EC, false, ['deriveBits']); pkcs8.fill(0);
+    own = { priv, open: un64(t.open), h: new Map(), codes: new Map(), learned: new Map(), at: Date.now(), hand: Date.now() }; const me = own;
+    try {
+      const o = readObj('own'), c = readObj('codes'); if (!o || !c) throw 0; await ownLoad(o);
+      for (const s of saved) own.h.set(oneOf(s), await hashOf(s)); if (own !== me) return false;
+      const live = new Set(saved.filter(s => !s.adult && !banned(s)).map(s => own.h.get(oneOf(s))));
+      if (c.pack) for (const [k, v] of unpacked(await unseal(priv, own.open, c.pack, 'pack'), 512)) if (live.has(k)) own.codes.set(k, v);
+      const seen1 = Object.entries(c.loose || {}); for (const [k, s] of seen1) if (live.has(k)) try { own.codes.set(k, unit(new Int8Array((await unseal(priv, own.open, s, 'code ' + k)).buffer))); } catch {}
+      if (own !== me) return false;
+      if (seen1.length) { const pack = await seal(own.open, packed(own.codes, 512), 'pack'), now1 = readObj('codes'); if (now1 && now1.pack === c.pack) { const loose = { ...now1.loose }; for (const [k, s] of seen1) if (loose[k] === s) delete loose[k]; store.set('codes', { pack, loose }); } }
+    } catch { if (own === me) own = null; return null; }
+    ownFresh(); deskOpen(); return true;
+  };
+  const ownMore = async () => { const me = own; if (!me) return; for (const s of [...saved]) if (!me.h.has(oneOf(s))) me.h.set(oneOf(s), await hashOf(s)); const c = readObj('codes'); for (const [k, s] of Object.entries(c?.loose || {})) if (!me.codes.has(k)) try { me.codes.set(k, unit(new Int8Array((await unseal(me.priv, me.open, s, 'code ' + k)).buffer))); } catch {} if (own === me) ownFresh(); };
+  // ---- one file with everything, locked with the same passcode
+  const newer = (a, b) => (+a?.ch || +a?.at || 0) >= (+b?.ch || +b?.at || 0) ? a : b, most = (a = {}, b = {}) => { const o = Object.create(null); for (const x of [a, b]) for (const [k, t] of Object.entries(x || {})) if (+t > 0) o[k] = Math.max(o[k] || 0, Math.min(+t, Date.now())); return { ...o }; };
+  const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '', strs = (l, n, m) => (Array.isArray(l) ? l : []).filter(x => typeof x === 'string').slice(0, n).map(x => x.slice(0, m)), num = v => Math.min(Date.now(), Math.max(0, +v || 0)); // a time that is still to come would win for ever
+  // only fields that this version knows, in the shape it expects. What a later version adds is kept as it is
+  const cleanPost = s => s && typeof s.key === 'string' && typeof s.site === 'string' && ['photo', 'gif', 'video', 'embed'].includes(s.kind) ? { ...s, key: s.key.slice(0, 4000), site: str(s.site, 300), src: web(s.src), poster: web(s.poster), link: web(s.link), text: str(s.text, 5000), tags: strs(s.tags, 60, 200), at: num(s.at), ...(s.ch ? { ch: num(s.ch) } : {}), ...(s.folders ? { folders: strs(s.folders, 100, 60) } : {}), ...(s.fo && typeof s.fo === 'object' ? { fo: Object.fromEntries(Object.entries(s.fo).filter(([f, t]) => /^[a-z0-9]+$/i.test(f) && +t).slice(0, 200).map(([f, t]) => [f, Math.sign(t) * num(Math.abs(t))])) } : {}), ...(s.adult ? { adult: true } : {}) } : null;
+  // the same post from both: the newest is the base, but each folder counts by its own last change, and a tag called wrong on either stays wrong
+  const joined = gs => (a, b) => { const n = newer(a, b), g = gs[markOf(n.key + ' ' + n.site)] || 0, fo = {}; for (const x of [a, b]) for (const [f, t] of [...(x.folders || []).filter(f => !x.fo?.[f]).map(f => [f, 1]), ...Object.entries(x.fo || {})]) if (Math.abs(t) > Math.abs(fo[f] || 0) && (t === 1 || Math.abs(t) > g)) fo[f] = t; const l = Object.keys(fo).filter(f => fo[f] > 0), no = [...new Set([...strs(a.aiNo, 40, 60), ...strs(b.aiNo, 40, 60)])].slice(0, 40), { folders, ...rest } = n; return { ...rest, ...(a.adult || b.adult ? { adult: true } : {}), ...(l.length ? { folders: l } : {}), ...(Object.keys(fo).length ? { fo } : {}), ...(no.length ? { aiNo: no } : {}), ...(Array.isArray(n.aiTags) ? { aiTags: n.aiTags.filter(t => !no.includes(t)) } : {}) }; };
+  const both = (mine, theirs, id, gone, mark = id, join = newer) => { const m = new Map(); for (const x of [...mine, ...theirs]) { const k = id(x); m.set(k, m.has(k) ? join(m.get(k), x) : x); } return [...m.values()].filter(x => !(gone?.[mark(x)] >= (+x.ch || +x.at || 0))); };
+  const ownDump = () => { const g = readObj('gone') || {}; recall(); return { saved, folders: binsRaw() || [], gone: g, tags: ownTags(), box: own.box, taught: own.taught, codes: b64(packed(own.codes, 512)), strict: readObj('strict') || {} }; };
+  // adds what is new, takes away what was removed on the other device, and never throws the list away: a file without posts removes nothing
+  const ownMerge = async p => {
+    if (!own || !p || typeof p !== 'object') throw 0; const g = readObj('gone'), all = store.get('saved', null, true), fold1 = binsRaw(), st = readObj('strict'); if (!g || !all || !fold1 || !st) throw 0;
+    const gs = most(g.saved, p.gone?.saved), gf = most(g.folders, p.gone?.folders), one = s => s.key + ' ' + s.site, list1 = both(all, (Array.isArray(p.saved) ? p.saved : []).map(cleanPost).filter(Boolean), one, gs, s => markOf(one(s)), joined(gs)).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const bins1 = both(fold1, (Array.isArray(p.folders) ? p.folders : []).filter(f => f && typeof f.id === 'string' && /^[a-z0-9]+$/i.test(f.id)).map(f => ({ ...f, name: str(f.name, 60), ch: num(f.ch || f.at) })), f => f.id, gf).slice(0, 5 * FOLDERS);
+    if (!store.set('saved', list1) || !store.set('folders', bins1)) throw 0; store.set('gone', { ...g, saved: gs, folders: gf });
+    const st1 = { ...st }; for (const [site, o] of Object.entries(p.strict || {}).slice(0, 200)) if (/^[\w.-]+$/.test(site) && o && typeof o === 'object') { const m = { ...(Object.hasOwn(st1, site) ? st1[site] : {}) }; for (const [t, n] of Object.entries(o).slice(0, 200)) m[t] = Math.min(9, Math.max(+m[t] || 0, +n || 0)); st1[site] = m; } store.set('strict', st1);
+    const b = p.box && typeof p.box === 'object' ? p.box : {};
+    const ok = await ownEdit(tags => {
+      const x = own.box, gone = most(x.gone, b.gone), theirs = (Array.isArray(p.tags) ? p.tags : []).filter(f => f && typeof f.id === 'string' && typeof b.names?.[f.id] === 'string'), was = new Map(tags.map(f => [f.id, f])), out = both(tags, theirs.map(f => ({ id: f.id, sym: f.sym, hue: f.hue, ch: num(f.ch) })), f => f.id, gone).slice(0, MOSTOWN), live = new Set(out.map(f => f.id));
+      for (const f of out) if (f !== was.get(f.id) && !nameBad(b.names[f.id])) x.names[f.id] = str(b.names[f.id], 60); for (const k in x.names) if (!live.has(k)) delete x.names[k];
+      x.adult = both(x.adult, (Array.isArray(b.adult) ? b.adult : []).filter(a => a && typeof a.id === 'string' && !nameBad(a.name, true)).map(a => ({ id: a.id, name: str(a.name, 60), words: strs(a.words, 20, 60).filter(w => !nameBad(w, true)), ch: num(a.ch) })), a => a.id, gone).slice(0, MOSTOWN);
+      for (const w of Object.keys(b.when || {})) if (num(b.when[w]) > (x.when[w] || 0)) { x.when[w] = num(b.when[w]); const [k, a] = w.split(' '); if (a) for (const o of ['on', 'off']) { const l = (x[o][k] || []).filter(i => i !== a); if (strs(b[o]?.[k], 100, 40).includes(a)) l.push(a); if (l.length) x[o][k] = l; else delete x[o][k]; } }
+      own.taught = both(own.taught, (Array.isArray(p.taught) ? p.taught : []).filter(e => e && typeof e.t === 'string' && typeof e.h === 'string' && typeof e.y === 'boolean' && typeof e.c === 'string' && /^[A-Za-z0-9+/]{683}=$/.test(e.c)).map(e => ({ t: e.t, h: e.h, y: e.y, c: e.c, at: num(e.at) })), e => e.t + ' ' + e.h).filter(e => live.has(e.t) && !(gone[e.t + ' ' + e.h] > e.at));
+      x.gone = gone; return out;
+    }); if (!ok || !own) throw 0;
+    recall(); for (const s of saved) if (!own.h.has(oneOf(s))) own.h.set(oneOf(s), await hashOf(s)); const live = new Set(saved.filter(s => !s.adult && !banned(s)).map(s => own.h.get(oneOf(s))));
+    if (typeof p.codes === 'string') for (const [k, v] of unpacked(un64(p.codes), 512)) if (live.has(k) && !own.codes.has(k)) own.codes.set(k, v);
+    const c = readObj('codes'); if (c) { const pack = await seal(own.open, packed(own.codes, 512), 'pack'); store.set('codes', { ...readObj('codes'), pack }); }
+    items = saved.map(s => aiBack({ ...s })); shelf0 = ''; ownFresh(); if (at < 0) choose(filter);
+  };
+  const zip = async (u, way) => new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(way)).arrayBuffer());
+  const ownFile = async () => { const t = teach(), z = await zip(txt(JSON.stringify(ownDump())), new CompressionStream('gzip')); return JSON.stringify({ format: 'swipe-view-backup', v: 1, at: Date.now(), lock: t, data: await sealOwn(own.priv, own.open, z, 'backup') }); };
+  // opens it with this device's key, or, for a file from a device with another lock, with that one's passcode
+  const ownRead = async (text, pass) => {
+    const f = JSON.parse(text); if (f?.format !== 'swipe-view-backup' || !f.lock || typeof f.data !== 'string') throw 'That isn’t a Swipe view backup'; if (f.v !== 1) throw 'That file is from a newer Swipe view. Update this one first';
+    const t = f.lock, open = un64(t.open); let priv = own && b64(own.open) === t.open ? own.priv : null;
+    if (!priv) { if (!pass) return null; let k; try { k = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(t.iv), additionalData: open }, await passKey(pass, un64(t.salt), Math.min(5e6, Math.max(1e5, +t.rounds))), un64(t.key))); } catch { throw 'That isn’t the passcode of this file'; } priv = await crypto.subtle.importKey('pkcs8', k, EC, false, ['deriveBits']); k.fill(0); }
+    let z; try { z = await unsealOwn(priv, open, f.data, 'backup'); } catch { throw 'That file is damaged, or someone changed it'; } return { p: JSON.parse(new TextDecoder().decode(await zip(z, new DecompressionStream('gzip')))), lock: t };
+  };
+  const ownLock = () => { if (!own) return; deskShut(); own.codes.clear(); own.learned.clear(); own = null; for (const i of items) delete i.code; const was = shelf0[0] === ':'; if (ui && on) { ownClose?.(); if (was) { if (at >= 0) toGrid(true); shelf0 = ''; choose(filter); } ownFresh(); } else if (was) shelf0 = ''; };
+  let ownClose = null;
+  if (PRIVATE) { addEventListener('pagehide', ownLock); setInterval(() => { if (own && (Date.now() - Math.max(own.at, touched0) > 600000 || Date.now() - Math.max(own.hand, touched0) > 108e5)) ownLock(); }, 15000); for (const t of ['pointerdown', 'keydown', 'wheel']) addEventListener(t, () => { if (own) own.at = own.hand = Date.now(); }, { capture: true, passive: true }); }
+  // one change at a time, on what is stored now. The locking comes first, so nothing that another tab adds meanwhile is lost
+  const ownEdit = change => ownQ = ownQ.then(async () => {
+    for (let n = 0; n < 5 && own; n++) {
+      const o = readObj('own'); if (!o) break; if (o.box !== own.raw[0] || o.taught !== own.raw[1]) await ownLoad(o);
+      const tags = change(ownTags()) || null, box = await seal(own.open, ownBoxed(own.box), 'box'), taught = await seal(own.open, ownBoxed(own.taught), 'taught'); if (!own) return;
+      const now1 = readObj('own'); if (!now1) break; if (now1.box !== o.box || now1.taught !== o.taught) { own.raw = []; continue; }
+      if (!store.set('own', { ...now1, ...(Array.isArray(tags) ? { tags } : {}), box, taught })) break; own.raw = [box, taught]; own.learned.clear(); ownFresh(); return true;
+    }
+    if (own) { own.raw = []; toast('This browser didn’t let me save it'); }
+  }).catch(() => { if (own) { own.raw = []; toast('That didn’t get saved'); } });
+  const ownFresh = () => { for (const i of items) i.hit = null; if (!on || !ui) return; if (own) own.learned.clear(); if (at >= 0) ownShow(ofPost(list[at])); if (PRIVATE) shelf0[0] === ':' && at < 0 ? choose(filter) : show(); };
+  // ---- learning: the examples against everything else that is saved. It learns the scene, not the pose, and most far-out pose guesses were wrong in tests (ai-tagging/own-tags), so a guess is always a maybe
+  const ownLearn = id => {
+    if (own.learned.has(id)) return own.learned.get(id);
+    const mine = own.taught.filter(x => x.t === id), vec = x => own.codes.get(x.h) || unit(new Int8Array(un64(x.c).buffer)), yes = mine.filter(x => x.y).map(vec), no = mine.filter(x => !x.y).map(vec), skip = new Set(mine.map(x => x.h)), rest = [...own.codes].filter(([k]) => !skip.has(k)).map(x => x[1]);
+    const mean = l => { const m = new Float32Array(512); for (const v of l) for (let i = 0; i < 512; i++) m[i] += v[i] / l.length; return m; }, dot = (a, b) => { let s = 0; for (let i = 0; i < 512; i++) s += a[i] * b[i]; return s; }, mid = l => { const s = [...l].sort((a, b) => a - b); return s[s.length >> 1] || 0; };
+    let f = null; const others = [...rest, ...no];
+    if (yes.length >= 5 && others.length) {
+      const a = mean(yes), b = mean(rest.length ? rest : no), c = no.length ? mean(no) : b, w = a.map((v, i) => v - (b[i] + c[i]) / 2), s = others.map(v => dot(v, w)), m = mid(s), far = 1.4826 * mid(s.map(x => Math.abs(x - m))) || 1e-6;
+      const enough = others.length >= 30, half = (mid(yes.map(v => dot(v, w))) + m) / 2, ripe = enough && yes.length >= 8 && no.length >= 4;
+      f = v => { const x = dot(v, w), z = (x - m) / far; return ripe && z >= 3 ? 2 : enough ? z >= 2 ? 1 : 0 : x > half ? 1 : 0; };
+    }
+    const out = { yes: yes.length, no: no.length, f }; own.learned.set(id, out); return out;
+  };
+  // 3: marked yes, 2: a stronger maybe, 1: maybe, 0: no idea, -1: marked no
+  const ownSays = (it, id) => { if (!own || it.adult || banned(it)) return 0; const k = own.h.get(oneOf(it)), m = own.taught.find(x => x.t === id && x.h === k); if (m) return m.y ? 3 : -1; const c = own.codes.get(k), l = ownLearn(id); return c && l.f ? l.f(c) : 0; };
+  const ownMark = async (it, id, y) => { // y: true, false, or null to take the mark off
+    if (!own || it.adult) return; const k = own.h.get(oneOf(it)), c = own.codes.get(k); if (y !== null && !c) return toast(prefs.ai ? 'The AI hasn’t read this picture yet' : 'Turn on AI tags in the Tampermonkey menu first');
+    if (y !== null && own.taught.filter(x => x.t === id && x.h !== k).length >= MOSTEX) return toast(`${MOSTEX} examples is the most for one tag. Take one off first`);
+    await ownEdit(() => { own.taught = own.taught.filter(x => !(x.t === id && x.h === k)); own.box.gone[id + ' ' + k] = Date.now(); if (y !== null) { let t = 0; for (const v of c) t = Math.max(t, Math.abs(v)); own.taught.push({ t: id, h: k, y, at: Date.now(), c: b64(Int8Array.from(c, v => Math.round(v * 127 / t))) }); } });
+  };
+  // ---- adult tags: by hand or by the site's own words, only on posts that the site marks as adult. No picture is ever looked at for them
+  const adultHas = (it, a) => { if (!own || !it.adult || banned(it)) return false; const k = own.h.get(oneOf(it)); if (own.box.on[k]?.includes(a.id)) return true; if (own.box.off[k]?.includes(a.id) || !a.words.length) return false; const f = ` ${keyed([it.text || '', it.body || '', ...(it.tags || [])].join(' | '))} `; return a.words.some(w => f.includes(` ${w} `)); };
+  const adultMark = (it, a) => { const now1 = !adultHas(it, a), k = own.h.get(oneOf(it)); return ownEdit(() => { const { on: on1, off } = own.box; on1[k] = (on1[k] || []).filter(x => x !== a.id); off[k] = (off[k] || []).filter(x => x !== a.id); (now1 ? on1 : off)[k].push(a.id); own.box.when[k] = own.box.when[k + ' ' + a.id] = Date.now(); for (const o of [on1, off]) if (!o[k].length) delete o[k]; }); };
+  const ownIn = (it, id) => !!own && (id[1] === 'a' ? own.box.adult.some(a => a.id === id.slice(2) && adultHas(it, a)) : id[1] === 'm' ? [1, 2].includes(ownSays(it, id.slice(2))) : ownSays(it, id.slice(2)) === 3);
+  const ownShelves = () => own ? [...ownTags().flatMap(f => { const name = own.box.names[f.id] || binWord(f), a = { ...f, id: ':t' + f.id, name, own: 1 }, m = ':m' + f.id; return shelf0 === m || items.some(i => ownIn(i, m)) ? [a, { ...f, id: m, name: name + ', maybe', own: 1 }] : [a]; }), ...own.box.adult.map(a => ({ id: ':a' + a.id, sym: 'circle', hue: 'red', name: a.name, own: 1 }))] : [];
+  const ownAsked = (it, q) => { const k = keyed(q.text); return !!k && (ownTags().some(f => keyed(own.box.names[f.id] || '') === k && ownSays(it, f.id) > (q.loose ? 0 : 2)) || own.box.adult.some(a => keyed(a.name) === k && adultHas(it, a))); };
+  const ownLine = it0 => {
+    const it = ofPost(it0); if (!PRIVATE) { if (it?.adult || !ownHere() || !ownTags().length) return []; setTimeout(ownNear); // a website gets symbols and colours, no names
+      return [h('small', { className: 'tags own' }, ...ownTags().filter(f => it.ownIds?.includes(f.id)).map(f => { const b = h('button', { onclick: () => ownPick(it) }, badge1(f), h('span', { textContent: '?' })); b.setAttribute('aria-label', binWord(f) + ', maybe'); return b; }), h('button', { textContent: '+ My tags', onclick: () => ownPick(it) }))]; }
+    if (!own || !it?.key) return []; const names = it.adult ? own.box.adult.filter(a => adultHas(it, a)).map(a => ({ sym: 'circle', hue: 'red', name: a.name })) : ownTags().filter(f => ownSays(it, f.id) > 0).map(f => ({ ...f, name: (own.box.names[f.id] || binWord(f)) + (ownSays(it, f.id) < 3 ? '?' : '') }));
+    return [h('small', { className: 'tags own' }, ...names.map(f => h('button', { onclick: () => ownPost(it) }, badge1(f), h('span', { textContent: ' ' + f.name }))), h('button', { textContent: names.length ? '+' : '+ My tags', onclick: () => ownPost(it) }))];
+  };
+  const ownShow = it => { const old = ui.info.querySelector('.own'), now1 = ownLine(it)[0]; old ? now1 ? old.replaceWith(now1) : old.remove() : now1 && ui.info.append(now1); };
+  // ---- the sheets
+  const own_AGE = /\b(bab(y|ies)|child\w*|kids?|toddlers?|infants?|minors?|(pre)?teen\w*|underage\w*|young\w*|school\w*|lolis?|shotas?)\b/i, SEXY = /\b(nsfw|nud\w*|naked|sex\w*|porn\w*|topless|lewd\w*)\b/i;
+  // a name: never an age word or a blocked one; for a tag that the AI learns, no adult word either
+  const nameBad = (t, adult) => !t ? 'Give it a name' : !stops() ? 'The block list can’t be read right now' : own_AGE.test(t) || barred(t) ? 'That word can’t be used' : !adult && (/\b(boy|girl)s?\b/i.test(t) || SEXY.test(t) || parsed(t).parts.some(p => p.aid !== undefined)) ? 'The AI doesn’t learn that. Adult tags are put on by hand, in the list below' : '';
+  const field = (type, placeholder, more = {}) => { const e = h('input', { type, className: 'words', placeholder, autocomplete: 'off', maxLength: 200, ...more }); e.setAttribute('aria-label', placeholder); return e; };
+  const pill = (textContent, onclick, main) => h('button', { className: 'pill' + (main ? ' main' : ''), textContent, onclick }), para = textContent => h('p', { textContent });
+  const twice = (label, ask1, go) => { let sure = false; return pill(label, e => { if (!sure) { sure = true; e.currentTarget.textContent = ask1; return; } go(); }); };
+  const sheetOf1 = (label, view) => { if (shut) return; const root = h('div'), draw = v => { root.replaceChildren(...v(draw)); }; ui.hud.style.visibility = 'hidden'; panel(label, () => [root]); draw(view); ownClose = () => { ownClose = null; for (const e of root.querySelectorAll('input')) e.value = ''; shut?.(); }; };
+  const someWords = () => { const all = [...lexicon().all.keys()].filter(w => /^[a-z]{4,8}$/.test(w) && !own_AGE.test(w) && !SEXY.test(w) && !barred(w)), pick = () => { const m = Math.floor(2 ** 32 / all.length) * all.length; for (;;) { const n = crypto.getRandomValues(new Uint32Array(1))[0]; if (n < m) return all[n % all.length]; } }; return [pick(), pick(), pick(), pick(), pick()].join(' '); };
+  const passBad = (a, b) => a.trim().length < 8 ? 'Use at least 8 characters' : /^[\d\s]+$/.test(a) ? 'Not only digits, those are guessed quickly' : a !== b ? 'The two don’t match' : '';
+  // the passcode is asked for with every post closed, so no other page's player can be there to take what is typed
+  const ownSheet = id => { if (at >= 0) toGrid(true); for (const f of ui.wrap.querySelectorAll('iframe')) f.remove(); sheetOf1('My tags', !apart() ? () => [para('Your browser doesn’t keep Swipe view far enough apart from web pages for this.')] : !teach() ? firstView : !own ? lockView : id?.[1] === 'a' ? adultView(id.slice(2)) : id ? tagView(id.slice(2)) : listView); };
+  const newPass = (label, done) => {
+    const a = field('password', 'New passcode'), b = field('password', 'The same again'), say1 = para(''), tip = h('p'), four = () => { const w = someWords(); tip.textContent = `Five random words are strong and easy to keep, such as: ${w}`; };
+    four(); return [tip, pill('Other words', four), a, b, say1, pill(label, async e => { const bad = passBad(a.value, b.value); if (bad) return void (say1.textContent = bad); const p = a.value, me = e.currentTarget; a.value = b.value = ''; me.disabled = true; say1.textContent = 'One moment'; try { await done(p); } catch { say1.textContent = 'That didn’t work. Nothing was changed'; me.disabled = false; } }, true)];
+  };
+  const firstView = draw => [para('Teach the AI your own tags with examples, and keep a list of adult tags that you put on yourself. A passcode locks what they are about.'), para('If you forget the passcode, these tags and lessons are gone for good. Your saved posts and folders stay. If Firefox offers to remember it, choose Never.'),
+    ...newPass('Set the passcode', async p => {
+      if (teach()) throw 0; const s = crypto.subtle, k = await s.generateKey(EC, true, ['deriveBits']), pkcs8 = new Uint8Array(await s.exportKey('pkcs8', k.privateKey)), t = await lockUp(p, pkcs8, new Uint8Array(await s.exportKey('raw', k.publicKey))); pkcs8.fill(0);
+      if (!store.set('own', { tags: [] }) || !store.set('codes', {}) || !store.set('teach', t) || !await ownUnlock(p)) throw 0; draw(listView);
+    }), pill('I have a backup from another device', () => draw(bringView))];
+  const lockView = draw => {
+    const a = field('password', 'Passcode'), say1 = para(''), go = async () => { const p = a.value; if (!p) return; a.value = ''; say1.textContent = 'One moment'; const ok = await ownUnlock(p); if (ok) return draw(listView); say1.textContent = ok === null ? 'Unlocked, but what is stored can’t be read' : 'That isn’t the passcode'; };
+    a.addEventListener('keydown', e => { if (e.isTrusted && e.key === 'Enter') go(); });
+    return [a, say1, pill('Unlock', go, true), twice('I forgot it', 'Tap again: your own tags and lessons are gone for good', () => { ownLock(); for (const k of ['own', 'codes']) store.set(k, {}); store.set('teach', null); draw(firstView); })];
+  };
+  const own_rowOf = (f, name, more, ...b) => h('div', { className: 'mine' }, badge1(f), h('span', {}, name, h('small', { textContent: more })), ...b);
+  const listView = draw => [
+    ...(n => n ? [pill(`${n} new ${n === 1 ? 'example' : 'examples'} from websites`, () => draw(newView), true)] : [])((readObj('own')?.loose || []).length),
+    ...ownTags().map(f => { const l = ownLearn(f.id); return own_rowOf(f, own.box.names[f.id] || binWord(f), `${l.yes} yes, ${l.no} no` + (l.yes < 8 || l.no < 4 ? '. Guesses get better from 8 yes and 4 no' : ''), h('button', { textContent: 'Edit', onclick: () => draw(tagView(f.id)) })); }),
+    para(ownTags().length ? 'Open a saved post and tap + to mark examples.' : 'Make a tag, then open saved posts and mark which ones fit. The AI looks for more like them.'), para('It finds pictures with a similar scene, and can’t tell poses apart. So its finds are only maybes, until you mark them Yes.'), pill('New tag for the AI', () => draw(tagView(null))),
+    h('h4', { textContent: 'Adult tags, put on by you' }), para('Only for posts that their site marks as adult. The AI never guesses these.'),
+    ...own.box.adult.map(a => own_rowOf({ sym: 'circle', hue: 'red' }, a.name, a.words.length ? 'Also by word: ' + a.words.join(', ') : 'By hand', h('button', { textContent: 'Edit', onclick: () => draw(adultView(a.id)) }))),
+    pill('New adult tag', () => draw(adultView(null))), h('h4', { textContent: 'Phone and computer' }), para('One locked file with your saved posts, folders and tags. It opens with this passcode.'),
+    pill('Save a backup file', async () => { try { const u = URL.createObjectURL(new Blob([await ownFile()], { type: 'application/octet-stream' })), a = h('a', { href: u, download: `swipe-view-${new Date().toLocaleDateString('sv')}.backup` }); ui.wrap.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); toast('Saved to your downloads'); } catch { toast('That didn’t work'); } }), pill('Bring in a backup file', () => draw(bringView)), pill('Lock now', () => ownLock()), pill('Change the passcode', () => draw(changeView))];
+  // on a new device the file brings its lock along, so both end up with the same passcode
+  const bringView = draw => {
+    const a = field('password', 'Passcode of that file'), say1 = para(own ? 'Nothing here is lost: the file adds to it, and the newest change wins.' : 'Choose the file from your other device, then type its passcode.'), pick = h('input', { type: 'file', className: 'words' }); pick.setAttribute('aria-label', 'Backup file'); a.hidden = !!own;
+    return [say1, pick, a, pill('Bring it in', async e => {
+      const f = pick.files[0], me = e.currentTarget; if (!f) return void (say1.textContent = 'Choose the file first'); if (f.size > 1e8) return void (say1.textContent = 'That isn’t a Swipe view backup'); if (!own && !a.value) return void (say1.textContent = 'Type its passcode'); me.disabled = true; say1.textContent = 'One moment';
+      try {
+        const pass = a.value, x = await ownRead(await f.text(), pass); if (!x) { a.hidden = false; say1.textContent = 'That file has another passcode. Type it below'; me.disabled = false; return; }
+        if (!own) { if (teach()) throw 'Unlock your tags here first'; if (!store.set('own', { tags: [] }) || !store.set('codes', {}) || !store.set('teach', x.lock) || !await ownUnlock(pass)) throw 0; }
+        a.value = ''; const n = saved.length; await ownMerge(x.p); const m = saved.length - n; toast(m > 0 ? `${m} new ${m === 1 ? 'post' : 'posts'}` : 'Up to date'); draw(listView);
+      } catch (err) { a.value = ''; say1.textContent = typeof err === 'string' ? err : 'That didn’t work. What was here is still here'; me.disabled = false; }
+    }, true), pill('Back', () => draw(own ? listView : teach() ? lockView : firstView))];
+  };
+  const changeView = draw => { const old = field('password', 'Passcode now'); return [old, ...newPass('Change it', async p => { const k = await lockOpen(old.value); old.value = ''; const t = await lockUp(p, k, un64(teach().open)); k.fill(0); if (!store.set('teach', t)) throw 0; toast('Changed'); draw(listView); }), pill('Back', () => draw(listView))]; };
+  const tagView = id => draw => {
+    const f = ownTags().find(x => x.id === id) || { sym: 'star', hue: nextHue('star') }, name = field('text', 'Name', { value: own.box.names[id] || '', maxLength: 60 }), say1 = para(''), syms = h('div', { id: 'syms' }), hues = h('div', { id: 'hues' });
+    const paint = () => { const b = (k, v, e) => { const x = h('button', { onclick: () => { f[k] = v; paint(); } }, e); x.setAttribute('aria-label', v); x.setAttribute('aria-pressed', f[k] === v); return x; }; syms.replaceChildren(...Object.keys(SYMS).map(s => b('sym', s, badge1({ sym: s, hue: f.hue })))); hues.replaceChildren(...Object.keys(HUES).map(c => b('hue', c, badge1({ sym: 'circle', hue: c })))); }; paint();
+    return [name, syms, hues, say1, pill(id ? 'Save' : 'Make tag', async () => {
+      const t = name.value.trim(), bad = nameBad(t); if (bad) return void (say1.textContent = bad); if (!id && ownTags().length >= MOSTOWN) return void (say1.textContent = `${MOSTOWN} tags is the most`); const me = id || b64(rnd(9));
+      await ownEdit(all => { own.box.names[me] = t; const x = { id: me, sym: f.sym, hue: f.hue, ch: Date.now() }; return all.some(o => o.id === me) ? all.map(o => o.id === me ? x : o) : [...all, x]; }); if (own) draw(listView);
+    }, true), ...(id ? [twice('Delete tag', 'Tap again to delete it and its examples', async () => { shelf0 = ''; await ownEdit(all => { delete own.box.names[id]; own.box.gone[id] = Date.now(); own.taught = own.taught.filter(x => x.t !== id); return all.filter(o => o.id !== id); }); if (own) draw(listView); })] : []), pill('Back', () => draw(listView))];
+  };
+  const adultView = id => draw => {
+    const a = own.box.adult.find(x => x.id === id), name = field('text', 'Name', { value: a?.name || '', maxLength: 60 }), words = field('text', 'Add by itself when the site says (with commas)', { value: a?.words.join(', ') || '' }), say1 = para('');
+    return [name, words, say1, pill(id ? 'Save' : 'Make tag', async () => {
+      const t = name.value.trim(), w = [...new Set(words.value.split(',').map(keyed).filter(Boolean))].slice(0, 20), bad = nameBad(t, true) || w.map(x => nameBad(x, true)).find(Boolean); if (bad) return void (say1.textContent = bad); const me = id || b64(rnd(9));
+      await ownEdit(() => { const x = { id: me, name: t, words: w, ch: Date.now() }; own.box.adult = id ? own.box.adult.map(o => o.id === id ? x : o) : [...own.box.adult, x].slice(0, MOSTOWN); }); if (own) draw(listView);
+    }, true), ...(id ? [twice('Delete tag', 'Tap again to delete it', async () => { shelf0 = ''; await ownEdit(() => { own.box.gone[id] = Date.now(); own.box.adult = own.box.adult.filter(o => o.id !== id); for (const o of [own.box.on, own.box.off]) for (const k in o) { o[k] = o[k].filter(x => x !== id); if (!o[k].length) delete o[k]; } }); if (own) draw(listView); })] : []), pill('Back', () => draw(listView))];
+  };
+  // the tags of one post: yes and no for those the AI learns, on or off for adult ones
+  // suggestions for an adult post come from words only: the site's own, and what was put on posts with similar ones. No picture code or AI tag is used
+  const wordsOf = it => { const f = facts(it), names = LISTS.adult.split('\n'); return { ids: new Set([...[...f.ids].map(i => 'g' + i), ...[...(f.adult || [])].map(i => 'a' + i), ...tagsOf(it).map(keyed).filter(Boolean)]), say: [...tagsOf(it), ...[...(f.adult || [])].map(i => names[i].split('|')[0])] }; };
+  const adultHints = it => {
+    const me = wordsOf(it), all = own.box.adult, last = {}, score = new Map(all.map(a => [a.id, 0])), mine = new Set(all.map(a => keyed(a.name)));
+    for (const o of items) { if (o === it || !o.adult || banned(o)) continue; const has = all.filter(a => adultHas(o, a)); if (!has.length) continue; const w = wordsOf(o).ids; let n = 0; for (const x of me.ids) if (w.has(x)) n++; const part = n / Math.sqrt((me.ids.size || 1) * (w.size || 1)), t = own.box.when[own.h.get(oneOf(o))] || 0; for (const a of has) { score.set(a.id, score.get(a.id) + part + .01); last[a.id] = Math.max(last[a.id] || 0, t); } }
+    const old = all.filter(a => !adultHas(it, a)).sort((a, b) => score.get(b.id) - score.get(a.id) || (last[b.id] || b.ch || 0) - (last[a.id] || a.ch || 0));
+    const fresh = [...new Map(me.say.map(t => t.replace(/_/g, ' ').trim()).filter(t => t.length > 2 && t.length < 31 && keyed(t) && !mine.has(keyed(t)) && !nameBad(t, true)).map(t => [keyed(t), t[0].toUpperCase() + t.slice(1)])).values()];
+    return { old, fresh: fresh.slice(0, 6) };
+  };
+  const adultMake = async (it, name, words) => { const id = b64(rnd(9)), k = own.h.get(oneOf(it)); if (own.box.adult.length >= MOSTOWN) return toast(`${MOSTOWN} tags is the most`); await ownEdit(() => { own.box.adult.push({ id, name, words, ch: Date.now() }); own.box.on[k] = [...(own.box.on[k] || []), id]; own.box.when[k] = own.box.when[k + ' ' + id] = Date.now(); }); };
+  // the tags of one post: yes and no for those the AI learns, on or off for adult ones
+  const ownPost = it => {
+    sheetOf1('My tags on this post', () => []); const root = ui.wrap.querySelector('#sheet > div'); if (!root || !own) return; let all = false;
+    const find1 = field('text', it.adult ? 'Find or make a tag' : 'Find a tag', { maxLength: 60, oninput: () => paint() }), body = h('div');
+    const flag = (t, is, go) => { const b = h('button', { textContent: t, onclick: async () => { await go(); if (own && root.isConnected) paint(); } }); b.setAttribute('aria-pressed', is); return b; };
+    const some = l => { const k = keyed(find1.value), hit = k ? l.filter(x => keyed(x.name).includes(k)) : l; return [hit, !k && !all && hit.length > 8 ? [...hit.filter((x, i) => i < 8 || x.now)] : hit]; };
+    const rest = (hit, shown) => hit.length > shown.length ? [pill(`Show all ${hit.length}`, () => { all = true; paint(); })] : [];
+    const red = { sym: 'circle', hue: 'red' }, chip = (e, label, go) => h('button', { onclick: async () => { await go(); if (own && root.isConnected) { find1.value = ''; paint(); } } }, e, h('span', { textContent: label }));
+    const paint = () => {
+      if (it.adult) {
+        const { old, fresh } = adultHints(it), on1 = own.box.adult.filter(a => adultHas(it, a)), t = find1.value.trim(), k = keyed(t), [hit, shown] = some([...on1, ...old]);
+        const row = [...old.slice(0, 5).map(a => chip(badge1(red), a.name, () => adultMark(it, a))), ...fresh.map(t => chip(icon('plus'), t, () => adultMake(it, t, [keyed(t)])))];
+        body.replaceChildren(...(!t && row.length ? [h('h4', { textContent: 'Suggested' }), h('div', { className: 'hints' }, ...row), ...(fresh.length ? [para('+ makes a new tag from the site’s own word, and puts it on every saved post where the site says it.')] : [])] : []),
+          ...(k && !own.box.adult.some(a => keyed(a.name) === k) ? [pill(`Make “${t}”`, async () => { const bad = nameBad(t, true); if (bad) return toast(bad); await adultMake(it, t, []); if (own && root.isConnected) { find1.value = ''; paint(); } }, true)] : []),
+          ...(t || on1.length || own.box.adult.length ? [h('h4', { textContent: t ? 'Found' : 'All your adult tags' })] : []), ...shown.map(a => own_rowOf(red, a.name, '', flag(adultHas(it, a) ? 'On' : 'Off', adultHas(it, a), () => adultMark(it, a)))), ...rest(hit, shown));
+      } else {
+        const l = ownTags().map(f => ({ f, name: own.box.names[f.id] || binWord(f), s: ownSays(it, f.id) })).sort((a, b) => Math.abs(b.s) - Math.abs(a.s) || (b.f.ch || 0) - (a.f.ch || 0)), [hit, shown] = some(l);
+        body.replaceChildren(...shown.map(({ f, name, s }) => own_rowOf(f, name, s === 2 || s === 1 ? 'Maybe, says the AI' : '', flag('Yes', s === 3, () => ownMark(it, f.id, s === 3 ? null : true)), flag('No', s === -1, () => ownMark(it, f.id, s === -1 ? null : false)))), ...rest(hit, shown), pill('New tag', () => { shut?.(); setTimeout(() => ownSheet(':t'), 300); }));
+      }
+    };
+    root.replaceChildren(...(it.adult || ownTags().length > 8 ? [find1] : []), body); paint();
+  };
+
+  // ---------- own tags on websites
+  const sitesOn = () => { const l = store.get('ownSites', []); return Array.isArray(l) ? l.filter(x => typeof x === 'string') : []; };
+  const ownHere = () => !PRIVATE && MENU && sitesOn().includes(HERE1) && !!teach() && apart();
+  const pairOf = async () => { const k = await crypto.subtle.generateKey(EC, false, ['deriveBits']); return { priv: k.privateKey, pub: new Uint8Array(await crypto.subtle.exportKey('raw', k.publicKey)) }; };
+  // one key for each pair of tabs and direction; the site's name and the number of the question are part of every lock
+  const lineKey = async (me, their, a, b, site, way) => mixed(me.priv, await openKey(their), a, b, `${way}|${site}`);
+  const shutIn = async (k, o, id) => { const iv = rnd(12), u = txt(JSON.stringify(o)), out = new Uint8Array(2048).fill(32); if (u.length > 2048) throw 0; out.set(u); return `${b64(iv)}.${b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: txt(id) }, k, out))}`; };
+  const letOut = async (k, s, id) => { const [iv, c] = s.split('.').map(un64); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: txt(id) }, k, c))); };
+  const fresh1 = (o, ms) => Object.fromEntries(Object.entries(o || {}).filter(([, x]) => x && Date.now() - x.at < ms && x.at <= Date.now() + 1000).slice(-40));
+  let line = null, lineN = 0, told1 = false;
+  const ownAskFor = async it => {
+    if (!ownHere() || it.adult || banned(it) || !it.code || it.ownIds || it.ownWait > Date.now()) return; it.ownWait = Date.now() + 15000; let asked = '';
+    const desk = store.get('desk', null), off = () => { if (!told1 && on && at >= 0) { told1 = true; toast('Your own tags are paused. Unlock them on your Saved page and leave it open', 5000); } }; if (!desk?.pub) return off();
+    try {
+      if (line?.desk !== desk.pub) { const me = await pairOf(), their = un64(desk.pub); line = { desk: desk.pub, pub: b64(me.pub), out: await lineKey(me, their, me.pub, their, HERE1, 'ask'), back: await lineKey(me, their, their, me.pub, HERE1, 'answer') }; lineN = 0; }
+      const l = line, id = `${l.pub.slice(-24)} ${++lineN}`, s = await shutIn(l.out, { c: b64(it.code), n: lineN, adult: false }, id);
+      if (it.adult || banned(it)) return; asked = id; store.set('asks', { ...fresh1(readObj('asks'), 20000), [id]: { site: HERE1, pub: l.pub, n: lineN, s, at: Date.now() } });
+      for (let i = 0; i < 40; i++) { await wait(200); const a = store.get('answers', {})?.[id]; if (!a) continue; const got = await letOut(l.back, a.s, id); if (got.busy) { it.ownWait = Date.now() + 60000; return; } if (!Array.isArray(got.ids) || it.adult || banned(it)) return; it.ownIds = got.ids; told1 = false; if (at >= 0 && ofPost(list[at]) === it) ownShow(it); return; }
+      off();
+    } catch {} finally { if (asked) { const o = readObj('asks'); if (o[asked]) { delete o[asked]; store.set('asks', o); } } }
+  };
+  const ownNear = () => { if (at < 0 || !ownHere()) return; for (let i = at; i < at + 4; i++) { const it = list[i] && ofPost(list[i]); if (it?.code) ownAskFor(it); } };
+  // ---- the Saved tab's side
+  let deskMe = null; const askedBy = new Map(), seenAsk = new Set();
+  const deskOpen = async () => { const me = await pairOf(); if (!own) return; deskMe = { ...me, lines: new Map() }; seenAsk.clear(); store.set('asks', {}); store.set('answers', {}); store.set('desk', { pub: b64(me.pub) }); deskLook(); };
+  const deskShut = () => { if (deskMe && store.get('desk', null)?.pub === b64(deskMe.pub)) { store.set('desk', null); store.set('asks', {}); store.set('answers', {}); } deskMe = null; };
+  const mayAsk = site => { const now1 = Date.now(), l = (askedBy.get(site) || []).filter(t => now1 - t < 864e5); askedBy.set(site, l); if (l.length >= 1000 || l.filter(t => now1 - t < 60000).length >= 60) return false; l.push(now1); return true; };
+  const deskLook = async () => {
+    const me = deskMe; if (!me || !own) return;
+    try {
+      const sites1 = sitesOn(); for (const [id, q] of Object.entries(fresh1(readObj('asks'), 20000))) {
+        if (seenAsk.has(id)) continue; seenAsk.add(id); if (seenAsk.size > 5000) seenAsk.delete(seenAsk.values().next().value);
+        if (typeof q.site !== 'string' || typeof q.pub !== 'string' || !sites1.includes(q.site) || id !== `${q.pub.slice(-24)} ${q.n}`) continue;
+        const k = q.site + ' ' + q.pub; if (!me.lines.has(k)) { const their = un64(q.pub); me.lines.set(k, { in: await lineKey(me, their, their, me.pub, q.site, 'ask'), out: await lineKey(me, their, me.pub, their, q.site, 'answer'), n: 0 }); if (me.lines.size > 100) me.lines.delete(me.lines.keys().next().value); }
+        const l = me.lines.get(k); let m; try { m = await letOut(l.in, q.s, id); } catch { continue; } if (m.n !== q.n || !(q.n > l.n) || m.adult !== false || !own) continue; l.n = q.n; own.at = Date.now();
+        const c = unit(new Int8Array(un64(m.c).buffer)), ids = c.length !== 512 ? [] : ownTags().filter(f => ownLearn(f.id).f?.(c) === 2).map(f => f.id).slice(0, MOSTOWN), s = await shutIn(l.out, mayAsk(q.site) ? { ids } : { busy: 1 }, id);
+        if (deskMe !== me || !own) return; store.set('answers', { ...fresh1(readObj('answers'), 12000), [id]: { s, at: Date.now() } });
+      }
+    } catch {} finally { if (deskMe === me) setTimeout(deskLook, 300); }
+  };
+  // ---- marking an example on a website: it's locked at once, says nothing about what is known already, and waits on the Saved page
+  const ownTell = async (it, id, y) => {
+    toast('Noted. It waits on your Saved page'); const c = it.code, t = teach(); if (!c || !t || it.adult || banned(it) || !ownHere()) return;
+    try { const s = await seal(un64(t.open), ownBoxed({ t: id, y, h: await hashOf(it), c: b64(c), at: Date.now(), pic: web(it.low || (it.kind === 'photo' ? it.src : it.poster)).slice(0, 1500), text: (it.text || '').slice(0, 200) }), 'new'), o = readObj('own'); if (!o || (o.loose || []).length >= MOSTLOOSE) return; store.set('own', { ...o, loose: [...(o.loose || []), s] }); } catch {}
+  };
+  const ownPick = it => sheetOf1('My tags', () => [...(it.code ? ownTags().map(f => { const m = (t, y) => h('button', { textContent: t, onclick: () => { ownTell(it, f.id, y); shut?.(); } }); return h('div', { className: 'mine' }, badge1(f), h('span', { textContent: binWord(f) }), m('Yes', true), m('No', false)); }) : [para('The AI hasn’t read this picture yet.')]), para('Names show only on your Saved page.')]);
+  const newView = draw => {
+    const o = readObj('own'), l = o?.loose || [], root = h('div'), say1 = para('One moment'); if (!l.length) return listView(draw);
+    (async () => {
+      const got = []; for (const s of l) try { const x = JSON.parse(new TextDecoder().decode(await unseal(own.priv, own.open, s, 'new'))); if (typeof x.t === 'string' && typeof x.y === 'boolean' && typeof x.h === 'string' && /^[A-Za-z0-9+/]{683}=$/.test(x.c) && ownTags().some(f => f.id === x.t)) got.push([s, x]); else got.push([s, null]); } catch { got.push([s, null]); }
+      const done = async (some, keep1) => { if (!own) return; const gone1 = new Set(some.map(x => x[0])); let left = 0; if (keep1) await ownEdit(() => { for (const [, x] of some) { if (!x) continue; if (own.taught.filter(e => e.t === x.t && e.h !== x.h).length >= MOSTEX) { left++; continue; } own.taught = own.taught.filter(e => !(e.t === x.t && e.h === x.h)); own.taught.push({ t: x.t, h: x.h, y: x.y, c: x.c, at: Date.now() }); } }); if (left) toast(`${MOSTEX} examples is the most for one tag`); const n = readObj('own'); if (n) store.set('own', { ...n, loose: (n.loose || []).filter(s => !gone1.has(s)) }); if (own) draw(newView); };
+      const bad = got.filter(x => !x[1]); if (bad.length) return done(bad, false);
+      say1.textContent = 'You marked these on websites. A website can trick a tap, so only the ones you keep here count.';
+      root.replaceChildren(...got.slice(0, 30).map(g1 => { const x = g1[1], f = ownTags().find(f => f.id === x.t), pic = web(x.pic) ? h('img', { src: web(x.pic), alt: '', referrerPolicy: 'no-referrer' }) : badge1(f); return h('div', { className: 'mine' }, pic, h('span', {}, `${x.y ? 'Yes' : 'No'}: ${own.box.names[f.id] || binWord(f)}`, h('small', { textContent: String(x.text || '').slice(0, 80) })), h('button', { textContent: 'Keep', onclick: () => done([g1], true) }), h('button', { textContent: 'Drop', onclick: () => done([g1], false) })); }), ...(got.length > 1 ? [pill(`Keep all ${got.length}`, () => done(got, true)), pill('Drop all', () => done(got, false))] : []));
+    })();
+    return [say1, root, pill('Back', () => draw(listView))];
+  };
 
   // ---------- previews that lead to a picture host
   // Only Tampermonkey may read another site, and only the hosts that the top of this script names.
@@ -3403,6 +3733,12 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .tile span{padding:8px;font-size:13px;line-height:1.3;overflow-wrap:anywhere;max-height:100%}
 .tile>svg{position:absolute;right:6px;top:6px;width:20px;height:20px;fill:#fff;stroke:none;filter:drop-shadow(0 0 2px #000)}
 .tile .kept{right:auto;left:6px;fill:#ff3d74}
+#info .own button[aria-pressed=true]{background:#fff;color:#141116}#info .own button{display:inline-flex;align-items:center;gap:6px}#info .own svg,#sheet .mine svg{width:18px;height:18px}
+#sheet .hints{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}#sheet .hints button{display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:0 14px;border-radius:22px;background:#3a343f;color:#fff}#sheet .hints svg{width:16px;height:16px}
+#sheet input[type=file]{height:auto;padding:12px 14px}
+#sheet p{margin:10px 0 0;font:15px/1.45 system-ui,sans-serif;color:#d8d0dc}#sheet h4{margin:20px 0 0;font:600 15px/1.3 system-ui,sans-serif}
+#sheet .mine{display:flex;align-items:center;gap:10px;min-height:52px;margin-top:6px}#sheet .mine img{width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none}#sheet .mine span{flex:1;min-width:0;overflow-wrap:anywhere}#sheet .mine small{display:block;opacity:.7}
+#sheet .mine button{flex:none;min-height:44px;padding:0 14px;border-radius:22px;background:#3a343f;color:#fff}#sheet .mine button[aria-pressed=true]{background:#fff;color:#141116}
 #maybe{display:flex;margin:22px auto 0}
 #info .seen button{padding:0 11px}
 .tile .may{right:auto;left:6px;top:auto;bottom:6px}
@@ -3698,14 +4034,14 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (at >= 0) ui.count.textContent = `${at + 1} of ${list.length}`;
   };
   const shelfRow = () => {
-    const all = bins(), ok = items.filter(i => !banned(i) && (!asked || found(i)));
+    const all = [...bins(), ...ownShelves()], ok = items.filter(i => !banned(i) && (!asked || found(i)));
     if (shelf0 && !all.some(f => f.id === shelf0)) { shelf0 = ''; queueMicrotask(() => choose(filter)); }
-    const tabs = [['', null, 'All saved', ok.length], ...all.map(f => [f.id, f, f.name || binWord(f), ok.filter(i => inBin(i, f.id)).length])], now = JSON.stringify([shelf0, tabs]);
+    const tabs = [['', null, 'All saved', ok.length], ...all.map(f => [f.id, f, f.name || binWord(f), ok.filter(i => inBin(i, f.id)).length])], now = JSON.stringify([shelf0, tabs, !!own]);
     if (ui.folds.dataset.now === now) return; ui.folds.dataset.now = now; const x = ui.folds.scrollLeft;
     ui.folds.replaceChildren(...tabs.flatMap(([id, f, name, n]) => {
       const b = h('button', { onclick: () => { shelf0 = id; choose(filter); } }, ...(f ? [badge1(f)] : []), h('span', { textContent: name }), h('i', { textContent: n })); b.setAttribute('aria-pressed', shelf0 === id);
-      return f && shelf0 === id ? [b, h('button', { textContent: 'Edit', onclick: () => binSheet(f) })] : [b];
-    }), h('button', { onclick: () => binSheet(null) }, icon('plus'), 'New folder')); ui.folds.scrollLeft = x;
+      return f && shelf0 === id ? [b, h('button', { textContent: 'Edit', onclick: () => f.own ? ownSheet(f.id) : binSheet(f) })] : [b];
+    }), h('button', { onclick: () => binSheet(null) }, icon('plus'), 'New folder'), h('button', { onclick: () => ownSheet() }, icon('eye'), own ? 'My tags' : 'My tags, locked')); ui.folds.scrollLeft = x;
   };
   // an open folder saves each change at once; a new one is made with its button
   const binSheet = f0 => panel(f0 ? 'Edit folder' : 'New folder', () => {
@@ -4330,7 +4666,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     const it = list[at]; if (!it || banned(it)) return;
     recall();
     const was = saved.find(s => s.key === it.key.slice(0, 4000)) || null, had = isSaved(it), out = PRIVATE || TAB, k = it.key.slice(0, 4000), done = resave(all => had ? out ? all.filter(s => !oneSave(s, k, it.site)) : all.map(s => s.key === k ? { ...s, at: Date.now() } : s) : [{ key: it.key.slice(0, 4000), kind: it.kind, src: web(it.src), poster: web(it.poster), link: web(it.link) || (it.y !== undefined ? location.href : ''), text: it.text, site: it.site, tags: (it.tags || []).slice(0, 30), ...(it.adult ? { adult: true } : {}), ...(it.gif ? { gif: true } : {}), ...(it.board ? { board: true } : {}), ...(PRIVATE && it.folders?.length ? { folders: it.folders } : {}), ...aiStored(it), at: Date.now() }, ...all]);
-    if (done && !had) it.new1 = k;
+    if (done && !had) { it.new1 = k; ownKeep(it); }
     if (quiet === true) return done; // from the menu: nothing changes on the screen
     if (!done) toast('This browser didn’t let me save it');
     if (!out) { if (done) { mark(ui.keep, true, 'Saved'); clearTimeout(kept0); kept0 = setTimeout(() => mark(ui.keep, false, 'Save'), 1400); undoFor(k, was); } return pop(ui.keep); } // the same each time: the site can see this button
@@ -4361,7 +4697,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   };
   const about = it => {
     ui.info.classList.remove('open');
-    ui.info.replaceChildren(...(it.text ? [drawn('p', it.text)] : []), drawn('small', it.link ? host(it.link).replace(/^www\./, '') : it.site), ...tagLine(it), ...aiLine(it));
+    ui.info.replaceChildren(...(it.text ? [drawn('p', it.text)] : []), drawn('small', it.link ? host(it.link).replace(/^www\./, '') : it.site), ...tagLine(it), ...aiLine(it), ...ownLine(it));
     const [to, word] = wayTo(it); if (to) ui.link.href = to; else ui.link.removeAttribute('href'); ui.link.lastChild.textContent = word;
     ui.use.hidden = it.kind !== 'embed'; ui.sound.style.visibility = it.kind === 'video' ? '' : 'hidden';
     clearTimeout(kept0); if (undo0 && (undo0.k !== it.key.slice(0, 4000) || PRIVATE && undo0.site !== it.site)) undoOff(); const had = (PRIVATE || TAB) && isSaved(it); mark(ui.keep, had, had ? 'Saved' : 'Save');
@@ -4652,6 +4988,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       `Full size found: ${pics.filter(i => i.full === 2).length} of ${pics.filter(i => i.full).length} looked for. Videos that failed: ${some.filter(i => i.failed).length}`,
       `Post pages read for a search: ${read.filter(Boolean).length}, nothing to read: ${read.length - read.filter(Boolean).length}${misses > 98 ? '. The site said no' : ''}`,
       ...(prefs.ai ? [`AI tags: ${ai?.ready ? `${ai.done} pictures looked at` : ai?.why || 'not running'}${[...aiBlind].some(x => x[1]) ? '. Picture servers it couldn’t read: ' + [...aiBlind].filter(x => x[1]).map(x => x[0]).slice(0, 5).join(', ') : ''}`] : []),
+      ...(Object.keys(strictOf()).length ? [`AI tags called wrong here: ${Object.entries(strictOf()).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([t, n]) => `${t} ${n}`).join(', ')}`] : []),
       `Screen: ${innerWidth} by ${innerHeight}, sharpness ${Math.round(devicePixelRatio * 100) / 100}. ${/Firefox\/\d+/.exec(navigator.userAgent)?.[0] || 'Not Firefox'}`].join('\n');
   };
   const settings = () => panel('Settings');
@@ -4659,7 +4996,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     if (shut) return;
     const shade = h('div', { id: 'shade', onclick: () => shut?.() }), here = location.hostname;
     let y0 = 0, t0 = 0, d = 0;
-    const fold = () => { shut = null; const o = getComputedStyle(shade).opacity; shade.style.pointerEvents = 'none'; ease(shade, [{ opacity: o }, { opacity: 0 }], 200).onfinish = () => { shade.remove(); sheet.remove(); }; sheet.style.transform = 'translateY(100%)'; ease(sheet, [{ transform: `translateY(${d}px)` }, { transform: 'translateY(100%)' }], 200); shade.style.opacity = 0; };
+    const fold = () => { shut = null; ui.hud.style.visibility = ''; const o = getComputedStyle(shade).opacity; shade.style.pointerEvents = 'none'; ease(shade, [{ opacity: o }, { opacity: 0 }], 200).onfinish = () => { shade.remove(); sheet.remove(); }; sheet.style.transform = 'translateY(100%)'; ease(sheet, [{ transform: `translateY(${d}px)` }, { transform: 'translateY(100%)' }], 200); shade.style.opacity = 0; };
     const box = (t, more, is, set) => h('label', {}, h('span', {}, t, ...(more ? [h('small', { textContent: more })] : [])), h('input', { type: 'checkbox', checked: is, onchange: e => { if (meant !== e.target) { e.target.checked = !e.target.checked; return; } meant = null; set(e.target.checked); savePrefs(); } }));
     const sheet = h('div', { id: 'sheet' },
       h('h3', { textContent: label }), ...(make ? make() : [
@@ -4668,6 +5005,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
       ...(MENU ? [] : [box('Adult words in search', 'Only on posts that the site itself marks as adult.', !!prefs.adult, adultWords)]), // a bookmark has no menu
       box('Bigger pictures in the grid', '', prefs.big, v => { prefs.big = v; ui.tiles.classList.toggle('big', v); }),
       box('Hide the pink button on ' + here.replace(/^www\./, ''), 'You can still open Swipe view from the Tampermonkey menu. The button can also be dragged anywhere.', prefs.hidden.includes(here), v => { prefs.hidden = prefs.hidden.filter(x => x !== here); if (v) prefs.hidden.push(here); }),
+      ...(PRIVATE && Object.keys(store.get('strict', {})).length ? [h('button', { className: 'pill', textContent: `Forget wrong tags from ${Object.keys(store.get('strict', {})).length} sites`.replace(/ 1 sites$/, ' 1 site'), onclick: e => { const b = e.currentTarget; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Forget them? Tap again'; return; } strict0 = {}; store.set('strict', {}); b.textContent = 'Forgotten'; b.disabled = true; } })] : []),
       h('button', { className: 'pill', textContent: 'Report a problem', onclick: async e => {
         const b = e.currentTarget, had = sheet.querySelector('pre');
         if (!had) { b.before(h('pre', { textContent: report() })); b.textContent = 'Copy this'; b.scrollIntoView({ block: 'nearest' }); return; }
@@ -4779,7 +5117,7 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   try { if (MENU) GM_registerMenuCommand('Open Swipe view', () => open()); } catch {}
   const stamp0 = () => JSON.stringify(saved.map(s => [s.key, s.at, s.folders]));
   // a post saved on another tab shows up when this page is looked at again
-  if (PRIVATE) document.addEventListener('visibilitychange', () => { if (document.hidden || !on || at >= 0) return; const n = stamp0(); recall(); if (n === stamp0()) show(); else { items = saved.map(s => aiBack({ ...s })); const y = ui.grid.scrollTop; choose(filter); ui.grid.scrollTop = y; } });
+  if (PRIVATE) document.addEventListener('visibilitychange', () => { if (document.hidden || !on || at >= 0) return; const n = stamp0(); recall(); if (n === stamp0()) show(); else { items = saved.map(s => aiBack({ ...s })); ownMore(); const y = ui.grid.scrollTop; choose(filter); ui.grid.scrollTop = y; } });
   if (MENU && !PRIVATE) try {
     GM_registerMenuCommand('Save the open post', () => { if (on && at >= 0) keep(true); });
     GM_registerMenuCommand('Open my Saved page', () => openSaved());
@@ -4790,6 +5128,9 @@ svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   if (MENU) adultItem();
   let item1; const aiItem = () => { try { item1 = GM_registerMenuCommand(`AI tags: ${prefs.ai ? AI_SAYS[prefs.ai] : 'off (turning on downloads ' + Math.round(PACK.size / 1e6) + ' MB once)'}`, () => { aiSet(((+store.get('prefs', {}).ai || 0) + 1) % 3); aiItem(); }, item1 === undefined ? {} : { id: item1 }); } catch {} };
   if (MENU) aiItem();
+  // only the menu, which no website can reach, lets own tags work on a site
+  let item2; const ownItem = () => { try { item2 = GM_registerMenuCommand(`My tags on this site: ${sitesOn().includes(HERE1) ? 'on' : 'off'}`, () => { const l = sitesOn(), had = l.includes(HERE1); if (!teach() && !had) { if (on) toast('First make your own tags: Open my Saved page, then My tags'); return; } store.set('ownSites', had ? l.filter(x => x !== HERE1) : [...l, HERE1].slice(-200)); ownItem(); if (on) toast(`Your own tags are ${had ? 'off' : 'on'} for this site`); for (const i of items) { delete i.ownIds; i.ownWait = 0; } if (on && at >= 0) ownShow(ofPost(list[at])); }, item2 === undefined ? {} : { id: item2 }); } catch {} };
+  if (MENU && !PRIVATE) ownItem();
   let resume = null;
   resume = store.get('go', null); if (resume?.host !== location.hostname || !(Math.abs(Date.now() - resume.t) < 60000)) resume = null; else store.set('go', null);
   // arriving on the next page: at its first post, if the person came from a post

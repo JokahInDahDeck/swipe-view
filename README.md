@@ -22,3 +22,8 @@ New versions install by themselves, usually within a day. To get one sooner, ope
 - Search shows sure results first. Less certain ones wait behind "Show maybes".
 - An AI tag is wrong? Tap it twice to take it off that post. On the website it comes back at your next visit, because a missing tag could tell the site that you saved the post. On your Saved page it stays off.
 - The AI doesn't start in Firefox 153 ESR, the slower-moving edition for computers. It works in Firefox 162.
+- After you call the same AI tag wrong three times on a website, the AI gets stricter with that tag there.
+- Your own tags: on your Saved page, tap My tags. Mark example posts, and the AI looks for more like them. It finds similar scenes and can't tell poses apart, so its finds are only maybes until you mark them Yes. For posts that a website marks as adult there is a separate list that you put on yourself. The AI doesn't look at those pictures.
+- A passcode locks your own tags. It is never stored, so if you forget it, these tags are gone. Your saved posts and folders stay.
+- Own tags can also show on websites, as a symbol without a name. Turn that on for each site in the Tampermonkey menu, and keep your Saved page open and unlocked in another tab.
+- To use a phone and a computer, tap Save a backup file under My tags on one, and Bring in a backup file on the other. The file is locked with your passcode, and both sides are merged. If a device's clock was ahead when you saved a post, that post can come back after you remove it on the other device.
